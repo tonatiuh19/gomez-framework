@@ -1,0 +1,539 @@
+openapi: 3.0.3
+info:
+  title: Gomez Framework API
+  description: |
+    REST API for Gomez Framework.
+
+    ## Base URL
+    All endpoints are prefixed with `/api`.
+
+    ## Auth
+    Admin CRM + MCP tool routes require an active admin session cookie **or** a valid MCP OAuth Bearer token.
+  version: "1.0.0"
+
+servers:
+  - url: /api
+    description: Same-origin (development & production)
+
+tags:
+  - name: Health
+    description: System health checks
+  - name: Discovery
+    description: Platform requirements discovery wizard
+  - name: Auth
+    description: Staff OTP passwordless auth
+  - name: Admin
+    description: Authenticated CRM admin APIs
+  - name: MCP
+    description: MCP tools + OAuth for Claude/Cursor connectors
+  - name: Cron
+    description: Scheduled jobs (CRON_SECRET)
+
+paths:
+  /health:
+    get:
+      tags: [Health]
+      summary: Health check
+      responses:
+        "200": { description: Service is healthy }
+
+  /ping:
+    get:
+      tags: [Health]
+      summary: Ping
+      responses:
+        "200": { description: Pong }
+
+  /demo:
+    get:
+      tags: [Health]
+      summary: Demo endpoint
+      responses:
+        "200": { description: Demo message }
+
+  /auth/admin/request-otp:
+    post:
+      tags: [Auth]
+      summary: Request email OTP for staff login
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email]
+              properties:
+                email: { type: string, format: email }
+      responses:
+        "200": { description: Always ok-shaped (limits email enumeration) }
+        "403": { description: Inactive account }
+        "429": { description: Rate limited }
+
+  /auth/admin/verify-otp:
+    post:
+      tags: [Auth]
+      summary: Verify OTP and create HttpOnly session cookie
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, code]
+              properties:
+                email: { type: string }
+                code: { type: string }
+                rememberDevice: { type: boolean }
+      responses:
+        "200": { description: Session cookie set + user payload }
+        "401": { description: Invalid or expired code }
+
+  /auth/admin/me:
+    get:
+      tags: [Auth]
+      summary: Current admin session
+      responses:
+        "200": { description: Authenticated admin user }
+        "401": { description: Unauthorized }
+
+  /auth/logout:
+    post:
+      tags: [Auth]
+      summary: Revoke session and clear cookies
+      responses:
+        "200": { description: Logged out }
+
+  /admin/team:
+    get:
+      tags: [Admin]
+      summary: List team members
+      responses:
+        "200": { description: Team roster }
+        "401": { description: Unauthorized }
+    post:
+      tags: [Admin]
+      summary: Invite teammate (platform_owner only)
+      responses:
+        "201": { description: Invited }
+        "403": { description: Forbidden }
+
+  /admin/team/{id}:
+    patch:
+      tags: [Admin]
+      summary: Update teammate status/role/name
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: integer }
+      responses:
+        "200": { description: Updated }
+        "403": { description: Forbidden }
+
+  /admin/integrations:
+    get:
+      tags: [Admin]
+      summary: Integration readiness (Blob / Resend / Anthropic configured flags — no secrets)
+      responses:
+        "200": { description: OK }
+
+  /discovery:
+    post:
+      tags: [Discovery]
+      summary: Create discovery submission (contact chapter)
+      responses:
+        "201": { description: Created with resume token }
+        "400": { description: Validation error }
+
+  /discovery/resume:
+    post:
+      tags: [Discovery]
+      summary: Email a magic resume link
+      responses:
+        "200": { description: Always ok (no email enumeration) }
+
+  /discovery/{publicId}:
+    get:
+      tags: [Discovery]
+      summary: Load discovery by publicId + token
+      parameters:
+        - in: path
+          name: publicId
+          required: true
+          schema: { type: string }
+        - in: query
+          name: token
+          required: true
+          schema: { type: string }
+      responses:
+        "200": { description: Full submission payload }
+        "401": { description: Invalid token }
+
+  /discovery/{publicId}/chapter/{chapterKey}:
+    put:
+      tags: [Discovery]
+      summary: Autosave a chapter
+      parameters:
+        - in: path
+          name: publicId
+          required: true
+          schema: { type: string }
+        - in: path
+          name: chapterKey
+          required: true
+          schema: { type: string }
+      responses:
+        "200": { description: Saved }
+
+  /discovery/{publicId}/submit:
+    post:
+      tags: [Discovery]
+      summary: Submit discovery (emails + auto-create CRM follow-up task)
+      responses:
+        "200": { description: Submitted }
+
+  /admin/workflows:
+    get:
+      tags: [Admin]
+      summary: List CRM workflows and statuses
+      responses: { "200": { description: OK }, "401": { description: Unauthorized } }
+
+  /admin/tasks:
+    get:
+      tags: [Admin]
+      summary: List CRM tasks
+      responses: { "200": { description: OK }, "401": { description: Unauthorized } }
+    post:
+      tags: [Admin]
+      summary: Create CRM task
+      responses: { "201": { description: Created }, "401": { description: Unauthorized } }
+
+  /admin/tasks/{publicId}:
+    get:
+      tags: [Admin]
+      summary: Get task detail (chronological comments + attachments)
+      parameters:
+        - in: path
+          name: publicId
+          required: true
+          schema: { type: string }
+      responses: { "200": { description: OK }, "404": { description: Not found } }
+    patch:
+      tags: [Admin]
+      summary: Update task fields
+      parameters:
+        - in: path
+          name: publicId
+          required: true
+          schema: { type: string }
+      responses: { "200": { description: OK }, "409": { description: Version conflict } }
+    delete:
+      tags: [Admin]
+      summary: Soft-delete task
+      parameters:
+        - in: path
+          name: publicId
+          required: true
+          schema: { type: string }
+      responses: { "200": { description: OK } }
+
+  /admin/tasks/{publicId}/status:
+    post:
+      tags: [Admin]
+      summary: Change task status (validates workflow transitions)
+      parameters:
+        - in: path
+          name: publicId
+          required: true
+          schema: { type: string }
+      responses: { "200": { description: OK }, "400": { description: Invalid transition } }
+
+  /admin/tasks/{publicId}/comments:
+    post:
+      tags: [Admin]
+      summary: >
+        Add a comment. @mentions (@"Full Name", @email, @First.Last, @id:123)
+        email + notify mentioned staff and auto-add watchers.
+      parameters:
+        - in: path
+          name: publicId
+          required: true
+          schema: { type: string }
+      responses: { "200": { description: OK }, "400": { description: Error } }
+
+  /admin/tasks/{publicId}/checklist:
+    post:
+      tags: [Admin]
+      summary: Add checklist item
+      parameters:
+        - in: path
+          name: publicId
+          required: true
+          schema: { type: string }
+      responses: { "200": { description: OK } }
+
+  /admin/tasks/{publicId}/checklist/{itemId}:
+    patch:
+      tags: [Admin]
+      summary: Toggle checklist item done
+      parameters:
+        - in: path
+          name: publicId
+          required: true
+          schema: { type: string }
+        - in: path
+          name: itemId
+          required: true
+          schema: { type: integer }
+      responses: { "200": { description: OK } }
+
+  /admin/tasks/{publicId}/time:
+    post:
+      tags: [Admin]
+      summary: Log time entry
+      parameters:
+        - in: path
+          name: publicId
+          required: true
+          schema: { type: string }
+      responses: { "200": { description: OK } }
+
+  /admin/tasks/{publicId}/dependencies:
+    post:
+      tags: [Admin]
+      summary: Add task dependency
+      parameters:
+        - in: path
+          name: publicId
+          required: true
+          schema: { type: string }
+      responses: { "200": { description: OK } }
+
+  /admin/tasks/{publicId}/watchers:
+    put:
+      tags: [Admin]
+      summary: Replace task watchers
+      parameters:
+        - in: path
+          name: publicId
+          required: true
+          schema: { type: string }
+      responses: { "200": { description: OK }, "404": { description: Not found } }
+
+  /admin/calendar:
+    get:
+      tags: [Admin]
+      summary: Calendar events + due tasks in range
+      responses: { "200": { description: OK } }
+
+  /admin/calendar/events:
+    post:
+      tags: [Admin]
+      summary: Create calendar event
+      responses: { "201": { description: Created } }
+
+  /admin/calendar/events/{publicId}:
+    patch:
+      tags: [Admin]
+      summary: Update calendar event
+      parameters:
+        - in: path
+          name: publicId
+          required: true
+          schema: { type: string }
+      responses: { "200": { description: OK } }
+    delete:
+      tags: [Admin]
+      summary: Soft-delete calendar event
+      parameters:
+        - in: path
+          name: publicId
+          required: true
+          schema: { type: string }
+      responses: { "200": { description: OK } }
+
+  /admin/documents:
+    get:
+      tags: [Admin]
+      summary: Document library
+      responses: { "200": { description: OK } }
+
+  /admin/documents/upload:
+    post:
+      tags: [Admin]
+      summary: Upload document (multipart). Requires BLOB_READ_WRITE_TOKEN.
+      responses:
+        "201": { description: Created }
+        "400": { description: Missing file }
+        "502": { description: Blob not configured or upload failed }
+
+  /admin/documents/{publicId}:
+    delete:
+      tags: [Admin]
+      summary: Soft-delete document
+      parameters:
+        - in: path
+          name: publicId
+          required: true
+          schema: { type: string }
+      responses: { "200": { description: OK } }
+
+  /admin/documents/{publicId}/link:
+    post:
+      tags: [Admin]
+      summary: Link document to task(s) and/or calendar event(s)
+      parameters:
+        - in: path
+          name: publicId
+          required: true
+          schema: { type: string }
+      responses: { "200": { description: OK }, "400": { description: Missing targets } }
+
+  /admin/reminder-flows:
+    get:
+      tags: [Admin]
+      summary: List reminder flows
+      responses: { "200": { description: OK } }
+    post:
+      tags: [Admin]
+      summary: Create reminder flow
+      responses: { "201": { description: Created } }
+
+  /admin/reminder-flows/{publicId}:
+    patch:
+      tags: [Admin]
+      summary: Update reminder flow
+      parameters:
+        - in: path
+          name: publicId
+          required: true
+          schema: { type: string }
+      responses: { "200": { description: OK } }
+    delete:
+      tags: [Admin]
+      summary: Delete reminder flow
+      parameters:
+        - in: path
+          name: publicId
+          required: true
+          schema: { type: string }
+      responses: { "200": { description: OK } }
+
+  /admin/reminder-flows/{publicId}/steps:
+    post:
+      tags: [Admin]
+      summary: Add step to reminder flow
+      parameters:
+        - in: path
+          name: publicId
+          required: true
+          schema: { type: string }
+      responses: { "201": { description: Created } }
+
+  /admin/notifications:
+    get:
+      tags: [Admin]
+      summary: In-app notification inbox (unreadCount is total unread)
+      responses: { "200": { description: OK } }
+
+  /admin/notifications/read:
+    post:
+      tags: [Admin]
+      summary: Mark notifications read (all=true or ids[])
+      responses: { "200": { description: OK }, "400": { description: Missing all/ids } }
+
+  /mcp/tools:
+    get:
+      tags: [MCP]
+      summary: List MCP tools (CRM parity + send_email)
+      responses: { "200": { description: OK } }
+
+  /mcp/tools/call:
+    post:
+      tags: [MCP]
+      summary: >
+        Call MCP tool (writes require confirm=true + confirm_phrase=CONFIRM).
+        Includes tasks/calendar/docs/reminders/team/notifications/send_email/tasks_attach.
+        send_email uses branded Resend template; Reply-To = connected admin.
+      responses: { "200": { description: OK }, "400": { description: Error } }
+
+  /admin/mcp/audit:
+    get:
+      tags: [Admin]
+      summary: Recent MCP tool audit log
+      responses: { "200": { description: OK } }
+
+  /.well-known/oauth-authorization-server/api/mcp:
+    get:
+      tags: [MCP]
+      summary: OAuth authorization server metadata (Claude/Cursor connectors)
+      security: []
+      responses: { "200": { description: OK } }
+
+  /mcp/oauth/register:
+    post:
+      tags: [MCP]
+      summary: Dynamic client registration (known Claude/Cursor/loopback redirect URIs only)
+      security: []
+      responses:
+        "201": { description: Registered }
+        "400": { description: invalid_redirect_uri }
+
+  /mcp/oauth/authorize:
+    get:
+      tags: [MCP]
+      summary: Authorize MCP client (requires admin session; PKCE S256 + redirect allowlist)
+      responses:
+        "302": { description: Redirect with code }
+        "400": { description: Invalid client/redirect/PKCE }
+
+  /mcp/oauth/token:
+    post:
+      tags: [MCP]
+      summary: Exchange authorization code (PKCE verifier required)
+      security: []
+      responses:
+        "200": { description: access_token }
+        "400": { description: invalid_grant }
+
+  /cron/process-reminders:
+    get:
+      tags: [Cron]
+      summary: Schedule due/overdue reminders and send pending jobs (hourly)
+      security: []
+      parameters:
+        - in: header
+          name: Authorization
+          schema: { type: string }
+          description: "Bearer CRON_SECRET (or x-cron-secret)"
+      responses:
+        "200": { description: OK }
+        "401": { description: Unauthorized }
+    post:
+      tags: [Cron]
+      summary: Same as GET (Vercel Cron compatible)
+      security: []
+      responses:
+        "200": { description: OK }
+        "401": { description: Unauthorized }
+
+  /cron/db-housekeep:
+    get:
+      tags: [Cron]
+      summary: Purge expired OTP/sessions/MCP rows (daily)
+      security: []
+      parameters:
+        - in: header
+          name: Authorization
+          schema: { type: string }
+          description: "Bearer CRON_SECRET (or x-cron-secret)"
+      responses:
+        "200": { description: OK }
+        "401": { description: Unauthorized }
+    post:
+      tags: [Cron]
+      summary: Same as GET (Vercel Cron compatible)
+      security: []
+      responses:
+        "200": { description: OK }
+        "401": { description: Unauthorized }

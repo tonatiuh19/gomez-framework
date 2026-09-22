@@ -1,0 +1,315 @@
+{
+  "common": {
+    "loading": "Loading…",
+    "error": "Something went wrong",
+    "retry": "Try again",
+    "save": "Save",
+    "cancel": "Cancel",
+    "back": "Back",
+    "comingSoon": "Coming soon",
+    "teamLogin": "Team login"
+  },
+  "adminNav": {
+    "dashboard": "Dashboard",
+    "tasks": "Tasks",
+    "calendar": "Calendar",
+    "documents": "Documents",
+    "reminderFlows": "Reminder flows",
+    "team": "Team",
+    "mcp": "MCP",
+    "signOut": "Sign out",
+    "expandSidebar": "Expand sidebar",
+    "collapseSidebar": "Collapse sidebar",
+    "console": "Admin",
+    "roles": {
+      "platform_owner": "Platform owner",
+      "admin": "Admin"
+    }
+  },
+  "adminLogin": {
+    "heading": "Sign in to Console",
+    "subheading": "Enter your admin email to receive a secure one-time code.",
+    "emailLabel": "Admin email",
+    "emailPlaceholder": "you@gomezframework.com",
+    "continue": "Continue",
+    "sendingCode": "Sending code…",
+    "checkEmail": "Check your inbox",
+    "codeSentTo": "We sent a 6-digit code to {{email}}. Check inbox and spam.",
+    "verificationCode": "Verification code",
+    "verifySignIn": "Sign in",
+    "verifying": "Verifying…",
+    "useDifferentEmail": "← Use a different email",
+    "resendCode": "Resend code",
+    "resendIn": "Resend in {{seconds}}s",
+    "resendSending": "Sending…",
+    "back": "Back",
+    "rememberDevice": "Trust this device for 30 days",
+    "brandTitle": "Operate with leverage.",
+    "brandBody": "Tasks, calendar, documents, and reminder flows — one console for the Gomez Framework team.",
+    "secureNote": "Encrypted · Staff access only"
+  },
+  "adminPages": {
+    "dashboard": {
+      "title": "Dashboard",
+      "description": "Operational overview for your Gomez Framework workspace."
+    },
+    "tasks": {
+      "title": "Tasks",
+      "description": "Track work across the team."
+    },
+    "calendar": {
+      "title": "Calendar",
+      "description": "Schedule and due dates in one place."
+    },
+    "documents": {
+      "title": "Documents",
+      "description": "Shared files and folders."
+    },
+    "reminderFlows": {
+      "title": "Reminder flows",
+      "description": "Automated nudges and follow-ups."
+    }
+  },
+  "team": {
+    "title": "Team",
+    "description": "Admins with access to this console.",
+    "empty": "No team members yet.",
+    "invite": "Invite",
+    "inviteTitle": "Invite teammate",
+    "sendInvite": "Send invite",
+    "deactivate": "Deactivate",
+    "reactivate": "Reactivate",
+    "columns": {
+      "name": "Name",
+      "email": "Email",
+      "role": "Role",
+      "status": "Status",
+      "language": "Language",
+      "lastLogin": "Last login",
+      "actions": "Actions"
+    },
+    "fields": {
+      "email": "Email",
+      "firstName": "First name",
+      "lastName": "Last name",
+      "role": "Role"
+    },
+    "status": {
+      "active": "Active",
+      "inactive": "Inactive",
+      "suspended": "Suspended"
+    },
+    "never": "Never",
+    "loadError": "Could not load team members."
+  },
+  "crm": {
+    "common": {
+      "search": "Search"
+    },
+    "dashboard": {
+      "title": "Dashboard",
+      "description": "Operational overview for your Gomez Framework workspace.",
+      "cards": {
+        "tasks": {
+          "title": "Tasks",
+          "hint": "Open the board and list views."
+        },
+        "calendar": {
+          "title": "Calendar",
+          "hint": "Events and due dates this month."
+        },
+        "documents": {
+          "title": "Documents",
+          "hint": "Files in the shared library."
+        },
+        "reminderFlows": {
+          "title": "Reminder flows",
+          "hint": "Automated follow-up sequences."
+        },
+        "team": {
+          "title": "Team",
+          "hint": "Admins with console access."
+        },
+        "notifications": {
+          "title": "Unread",
+          "hint": "Notifications waiting for you."
+        }
+      }
+    },
+    "tasks": {
+      "title": "Tasks",
+      "description": "Track work across the team with board and list views.",
+      "create": "New task",
+      "viewBoard": "Board",
+      "viewList": "List",
+      "boardDragHint": "Drag a card into another column to change its status. Click a card to open details.",
+      "confirmStatusTitle": "Update task status?",
+      "confirmStatusBody": "Move {{key}} — {{title}} from {{from}} to {{to}}?",
+      "confirmStatusAction": "Update status",
+      "searchPlaceholder": "Search tasks…",
+      "total": "{{count}} tasks",
+      "empty": "No tasks yet.",
+      "emptyColumn": "No tasks",
+      "noWorkflow": "No workflow statuses configured.",
+      "detail": "Task detail",
+      "unassigned": "Unassigned",
+      "delete": "Delete",
+      "checklist": "Checklist",
+      "checklistPlaceholder": "Checklist item",
+      "comments": "Comments",
+      "commentsEmpty": "No comments yet — start the thread.",
+      "commentHint": "Tip: type @ to mention a teammate. They get an email and in-app notification.",
+      "commentPlaceholder": "Write a comment… use @ to mention someone",
+      "addComment": "Post comment",
+      "attach": "Attach",
+      "attachCount": "{{count}} file(s) selected",
+      "timeLog": "Time log",
+      "minutes": "Minutes",
+      "timeNote": "Note",
+      "logTime": "Log",
+      "dependencies": "Dependencies",
+      "depTaskId": "Task ID",
+      "addDep": "Add",
+      "saveWatchers": "Save watchers",
+      "documents": "Attachments",
+      "documentsEmpty": "No attachments yet. Use Attach above or upload when creating a task.",
+      "fields": {
+        "title": "Title",
+        "description": "Description",
+        "notes": "Notes",
+        "priority": "Priority",
+        "status": "Status",
+        "assignee": "Assignee",
+        "due": "Due",
+        "watchers": "Watchers",
+        "attachments": "Attachments"
+      },
+      "columns": {
+        "key": "Key",
+        "title": "Title",
+        "status": "Status",
+        "priority": "Priority",
+        "assignee": "Assignee",
+        "due": "Due"
+      },
+      "priority": {
+        "none": "None",
+        "low": "Low",
+        "medium": "Medium",
+        "high": "High",
+        "urgent": "Urgent"
+      },
+      "depType": {
+        "blocks": "Blocks",
+        "blocked_by": "Blocked by",
+        "relates": "Relates"
+      }
+    },
+    "calendar": {
+      "title": "Calendar",
+      "description": "Staff events and task due dates.",
+      "createEvent": "New event",
+      "month": "Month",
+      "week": "Week",
+      "mineOnly": "Mine only",
+      "events": "Events",
+      "taskDue": "Tasks due",
+      "noEvents": "No events this day.",
+      "noTasks": "No tasks due.",
+      "deleteEvent": "Delete",
+      "fields": {
+        "title": "Title",
+        "description": "Description",
+        "type": "Type",
+        "starts": "Starts",
+        "ends": "Ends",
+        "allDay": "All day",
+        "rrule": "Recurrence (RRULE, optional)"
+      },
+      "eventType": {
+        "staff": "Staff",
+        "meeting": "Meeting",
+        "deadline": "Deadline",
+        "other": "Other"
+      }
+    },
+    "documents": {
+      "title": "Documents",
+      "description": "Upload and organize shared files.",
+      "blobRequired": "Vercel Blob is not configured (BLOB_READ_WRITE_TOKEN). Connect Blob in Vercel Storage before uploading — uploads will fail until it is set.",
+      "dropzone": "Drop a file here to upload",
+      "dropzoneHint": "Or browse from your computer. Optional title, folder, and tags apply to the next upload.",
+      "uploading": "Uploading…",
+      "browse": "Browse files",
+      "searchPlaceholder": "Search documents…",
+      "folderPlaceholder": "Folder",
+      "allFolders": "All folders",
+      "total": "{{count}} documents",
+      "empty": "No documents yet.",
+      "delete": "Delete",
+      "fields": {
+        "title": "Title",
+        "folder": "Folder",
+        "tags": "Tags",
+        "linkTask": "Link task (optional)"
+      },
+      "linkTaskPlaceholder": "Task public ID",
+      "columns": {
+        "title": "Title",
+        "filename": "Filename",
+        "folder": "Folder",
+        "size": "Size",
+        "created": "Created"
+      }
+    },
+    "reminderFlows": {
+      "title": "Reminder flows",
+      "description": "Automate nudges when work needs attention.",
+      "create": "New flow",
+      "empty": "No reminder flows yet.",
+      "steps": "steps",
+      "active": "Active",
+      "noSteps": "No steps yet — add one below.",
+      "addStep": "Add step",
+      "fields": {
+        "name": "Name",
+        "description": "Description",
+        "triggerEvent": "Trigger event",
+        "audience": "Audience",
+        "stepType": "Step type",
+        "delayMinutes": "Delay (minutes)",
+        "label": "Label",
+        "subject": "Subject",
+        "body": "Body"
+      },
+      "audience": {
+        "staff": "Staff",
+        "external": "External",
+        "both": "Both"
+      },
+      "stepType": {
+        "send_email": "Send email",
+        "internal_alert": "Internal alert"
+      }
+    },
+    "notifications": {
+      "title": "Notifications",
+      "empty": "You're all caught up.",
+      "markAllRead": "Mark all read"
+    },
+    "mcpConsent": {
+      "title": "MCP consent",
+      "description": "Approve privileged tool calls from connected agents.",
+      "body": "Write tools require an explicit confirm with the phrase CONFIRM. Use dry-run to preview, then confirm to execute. Recent calls appear in the audit log.",
+      "confirmHint": "Agents calling write tools without confirm receive a dry-run preview only.",
+      "tools": "Available tools",
+      "audit": "Recent audit",
+      "auditEmpty": "No MCP calls logged yet.",
+      "requiresConfirm": "Requires confirm",
+      "dryRun": "Dry-run preview",
+      "confirmExecute": "Confirm & execute",
+      "confirmed": "Confirmed",
+      "preview": "Preview"
+    }
+  }
+}

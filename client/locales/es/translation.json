@@ -1,0 +1,315 @@
+{
+  "common": {
+    "loading": "Cargando…",
+    "error": "Algo salió mal",
+    "retry": "Reintentar",
+    "save": "Guardar",
+    "cancel": "Cancelar",
+    "back": "Volver",
+    "comingSoon": "Próximamente",
+    "teamLogin": "Acceso del equipo"
+  },
+  "adminNav": {
+    "dashboard": "Panel",
+    "tasks": "Tareas",
+    "calendar": "Calendario",
+    "documents": "Documentos",
+    "reminderFlows": "Flujos de recordatorio",
+    "team": "Equipo",
+    "mcp": "MCP",
+    "signOut": "Cerrar sesión",
+    "expandSidebar": "Expandir barra",
+    "collapseSidebar": "Contraer barra",
+    "console": "Admin",
+    "roles": {
+      "platform_owner": "Propietario de plataforma",
+      "admin": "Admin"
+    }
+  },
+  "adminLogin": {
+    "heading": "Iniciar sesión en la Consola",
+    "subheading": "Ingresa tu correo de admin para recibir un código de un solo uso.",
+    "emailLabel": "Correo de admin",
+    "emailPlaceholder": "tu@gomezframework.com",
+    "continue": "Continuar",
+    "sendingCode": "Enviando código…",
+    "checkEmail": "Revisa tu bandeja",
+    "codeSentTo": "Enviamos un código de 6 dígitos a {{email}}. Revisa bandeja y spam.",
+    "verificationCode": "Código de verificación",
+    "verifySignIn": "Iniciar sesión",
+    "verifying": "Verificando…",
+    "useDifferentEmail": "← Usar otro correo",
+    "resendCode": "Reenviar código",
+    "resendIn": "Reenviar en {{seconds}}s",
+    "resendSending": "Enviando…",
+    "back": "Volver",
+    "rememberDevice": "Confiar en este dispositivo por 30 días",
+    "brandTitle": "Opera con apalancamiento.",
+    "brandBody": "Tareas, calendario, documentos y recordatorios — una consola para el equipo Gomez Framework.",
+    "secureNote": "Cifrado · Solo acceso del personal"
+  },
+  "adminPages": {
+    "dashboard": {
+      "title": "Panel",
+      "description": "Vista operativa de tu espacio Gomez Framework."
+    },
+    "tasks": {
+      "title": "Tareas",
+      "description": "Sigue el trabajo del equipo."
+    },
+    "calendar": {
+      "title": "Calendario",
+      "description": "Agenda y fechas de entrega en un solo lugar."
+    },
+    "documents": {
+      "title": "Documentos",
+      "description": "Archivos y carpetas compartidos."
+    },
+    "reminderFlows": {
+      "title": "Flujos de recordatorio",
+      "description": "Avisos y seguimientos automáticos."
+    }
+  },
+  "team": {
+    "title": "Equipo",
+    "description": "Admins con acceso a esta consola.",
+    "empty": "Aún no hay miembros del equipo.",
+    "invite": "Invitar",
+    "inviteTitle": "Invitar al equipo",
+    "sendInvite": "Enviar invitación",
+    "deactivate": "Desactivar",
+    "reactivate": "Reactivar",
+    "columns": {
+      "name": "Nombre",
+      "email": "Correo",
+      "role": "Rol",
+      "status": "Estado",
+      "language": "Idioma",
+      "lastLogin": "Último acceso",
+      "actions": "Acciones"
+    },
+    "fields": {
+      "email": "Correo",
+      "firstName": "Nombre",
+      "lastName": "Apellido",
+      "role": "Rol"
+    },
+    "status": {
+      "active": "Activo",
+      "inactive": "Inactivo",
+      "suspended": "Suspendido"
+    },
+    "never": "Nunca",
+    "loadError": "No se pudo cargar el equipo."
+  },
+  "crm": {
+    "common": {
+      "search": "Buscar"
+    },
+    "dashboard": {
+      "title": "Panel",
+      "description": "Vista operativa de tu espacio Gomez Framework.",
+      "cards": {
+        "tasks": {
+          "title": "Tareas",
+          "hint": "Abre las vistas de tablero y lista."
+        },
+        "calendar": {
+          "title": "Calendario",
+          "hint": "Eventos y vencimientos de este mes."
+        },
+        "documents": {
+          "title": "Documentos",
+          "hint": "Archivos en la biblioteca compartida."
+        },
+        "reminderFlows": {
+          "title": "Flujos de recordatorio",
+          "hint": "Secuencias de seguimiento automáticas."
+        },
+        "team": {
+          "title": "Equipo",
+          "hint": "Admins con acceso a la consola."
+        },
+        "notifications": {
+          "title": "Sin leer",
+          "hint": "Notificaciones pendientes."
+        }
+      }
+    },
+    "tasks": {
+      "title": "Tareas",
+      "description": "Sigue el trabajo del equipo con vistas de tablero y lista.",
+      "create": "Nueva tarea",
+      "viewBoard": "Tablero",
+      "viewList": "Lista",
+      "boardDragHint": "Arrastra una tarjeta a otra columna para cambiar el estado. Haz clic para ver el detalle.",
+      "confirmStatusTitle": "¿Actualizar estado de la tarea?",
+      "confirmStatusBody": "¿Mover {{key}} — {{title}} de {{from}} a {{to}}?",
+      "confirmStatusAction": "Actualizar estado",
+      "searchPlaceholder": "Buscar tareas…",
+      "total": "{{count}} tareas",
+      "empty": "Aún no hay tareas.",
+      "emptyColumn": "Sin tareas",
+      "noWorkflow": "No hay estados de flujo configurados.",
+      "detail": "Detalle de tarea",
+      "unassigned": "Sin asignar",
+      "delete": "Eliminar",
+      "checklist": "Lista de verificación",
+      "checklistPlaceholder": "Elemento de lista",
+      "comments": "Comentarios",
+      "commentsEmpty": "Aún no hay comentarios — inicia el hilo.",
+      "commentHint": "Consejo: escribe @ para mencionar a alguien. Recibe correo y notificación.",
+      "commentPlaceholder": "Escribe un comentario… usa @ para mencionar",
+      "addComment": "Publicar comentario",
+      "attach": "Adjuntar",
+      "attachCount": "{{count}} archivo(s) seleccionado(s)",
+      "timeLog": "Registro de tiempo",
+      "minutes": "Minutos",
+      "timeNote": "Nota",
+      "logTime": "Registrar",
+      "dependencies": "Dependencias",
+      "depTaskId": "ID de tarea",
+      "addDep": "Agregar",
+      "saveWatchers": "Guardar observadores",
+      "documents": "Adjuntos",
+      "documentsEmpty": "Sin adjuntos aún. Usa Adjuntar arriba o súbelos al crear la tarea.",
+      "fields": {
+        "title": "Título",
+        "description": "Descripción",
+        "notes": "Notas",
+        "priority": "Prioridad",
+        "status": "Estado",
+        "assignee": "Asignado",
+        "due": "Vence",
+        "watchers": "Observadores",
+        "attachments": "Adjuntos"
+      },
+      "columns": {
+        "key": "Clave",
+        "title": "Título",
+        "status": "Estado",
+        "priority": "Prioridad",
+        "assignee": "Asignado",
+        "due": "Vence"
+      },
+      "priority": {
+        "none": "Ninguna",
+        "low": "Baja",
+        "medium": "Media",
+        "high": "Alta",
+        "urgent": "Urgente"
+      },
+      "depType": {
+        "blocks": "Bloquea",
+        "blocked_by": "Bloqueada por",
+        "relates": "Relacionada"
+      }
+    },
+    "calendar": {
+      "title": "Calendario",
+      "description": "Eventos del equipo y vencimientos de tareas.",
+      "createEvent": "Nuevo evento",
+      "month": "Mes",
+      "week": "Semana",
+      "mineOnly": "Solo míos",
+      "events": "Eventos",
+      "taskDue": "Tareas que vencen",
+      "noEvents": "No hay eventos este día.",
+      "noTasks": "No hay tareas que vencen.",
+      "deleteEvent": "Eliminar",
+      "fields": {
+        "title": "Título",
+        "description": "Descripción",
+        "type": "Tipo",
+        "starts": "Inicio",
+        "ends": "Fin",
+        "allDay": "Todo el día",
+        "rrule": "Recurrencia (RRULE, opcional)"
+      },
+      "eventType": {
+        "staff": "Personal",
+        "meeting": "Reunión",
+        "deadline": "Fecha límite",
+        "other": "Otro"
+      }
+    },
+    "documents": {
+      "title": "Documentos",
+      "description": "Sube y organiza archivos compartidos.",
+      "blobRequired": "Vercel Blob no está configurado (BLOB_READ_WRITE_TOKEN). Conecta Blob en Vercel Storage antes de subir — las cargas fallarán hasta que esté configurado.",
+      "dropzone": "Suelta un archivo aquí para subir",
+      "dropzoneHint": "O explora desde tu equipo. Título, carpeta y etiquetas opcionales aplican a la siguiente carga.",
+      "uploading": "Subiendo…",
+      "browse": "Explorar archivos",
+      "searchPlaceholder": "Buscar documentos…",
+      "folderPlaceholder": "Carpeta",
+      "allFolders": "Todas las carpetas",
+      "total": "{{count}} documentos",
+      "empty": "Aún no hay documentos.",
+      "delete": "Eliminar",
+      "fields": {
+        "title": "Título",
+        "folder": "Carpeta",
+        "tags": "Etiquetas",
+        "linkTask": "Vincular tarea (opcional)"
+      },
+      "linkTaskPlaceholder": "ID público de la tarea",
+      "columns": {
+        "title": "Título",
+        "filename": "Archivo",
+        "folder": "Carpeta",
+        "size": "Tamaño",
+        "created": "Creado"
+      }
+    },
+    "reminderFlows": {
+      "title": "Flujos de recordatorio",
+      "description": "Automatiza avisos cuando el trabajo necesita atención.",
+      "create": "Nuevo flujo",
+      "empty": "Aún no hay flujos de recordatorio.",
+      "steps": "pasos",
+      "active": "Activo",
+      "noSteps": "Aún no hay pasos — agrega uno abajo.",
+      "addStep": "Agregar paso",
+      "fields": {
+        "name": "Nombre",
+        "description": "Descripción",
+        "triggerEvent": "Evento disparador",
+        "audience": "Audiencia",
+        "stepType": "Tipo de paso",
+        "delayMinutes": "Retraso (minutos)",
+        "label": "Etiqueta",
+        "subject": "Asunto",
+        "body": "Cuerpo"
+      },
+      "audience": {
+        "staff": "Personal",
+        "external": "Externo",
+        "both": "Ambos"
+      },
+      "stepType": {
+        "send_email": "Enviar correo",
+        "internal_alert": "Alerta interna"
+      }
+    },
+    "notifications": {
+      "title": "Notificaciones",
+      "empty": "Estás al día.",
+      "markAllRead": "Marcar todo leído"
+    },
+    "mcpConsent": {
+      "title": "Consentimiento MCP",
+      "description": "Aprueba llamadas privilegiadas de agentes conectados.",
+      "body": "Las herramientas de escritura requieren confirmación explícita con la frase CONFIRM. Usa dry-run para previsualizar y luego confirma para ejecutar. Las llamadas recientes aparecen en la auditoría.",
+      "confirmHint": "Los agentes que llamen herramientas de escritura sin confirmación solo reciben una vista previa.",
+      "tools": "Herramientas disponibles",
+      "audit": "Auditoría reciente",
+      "auditEmpty": "Aún no hay llamadas MCP registradas.",
+      "requiresConfirm": "Requiere confirmación",
+      "dryRun": "Vista previa (dry-run)",
+      "confirmExecute": "Confirmar y ejecutar",
+      "confirmed": "Confirmado",
+      "preview": "Vista previa"
+    }
+  }
+}

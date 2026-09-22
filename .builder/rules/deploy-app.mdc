@@ -1,0 +1,33 @@
+---
+name: deploy-app
+description: How to deploy the app to production on Vercel (primary) or Netlify
+---
+
+# Deploy (Gomez Framework)
+
+**Primary path: Vercel serverless** via `npm run deploy:prod`.
+
+## Vercel (preferred)
+
+1. Ensure the project is linked (`npx vercel link` once).
+2. Sync env vars to the Vercel project (Dashboard or CLI).
+3. Deploy:
+
+```bash
+npm run deploy:prod
+# or with an explicit version label:
+npm run deploy:prod -- 1.0.0
+# emergency only:
+npm run deploy:prod -- --skip-checks
+```
+
+Pre-deploy gate (unless skipped):
+- `npm run check:api-inline` — fails if `api/index.ts` has relative runtime imports
+- `npm run typecheck`
+- `npm test`
+
+Architecture reminder: all API logic must stay **inline** in `api/index.ts`. `vercel.json` routes `/api/*` → that file.
+
+## Netlify (legacy optional)
+
+Netlify functions still wrap `createServer()` from `api/index.ts` via `netlify/functions/api.ts`. Prefer Vercel for this project.

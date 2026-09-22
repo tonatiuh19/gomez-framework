@@ -1,0 +1,75 @@
+@import url("https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Inter:wght@400;500;600;700&family=Montserrat:wght@500;600;700;800&display=swap");
+
+@import "tailwindcss";
+@config "../tailwind.config.ts";
+
+@layer base {
+  :root {
+    --background: 214 68% 14%;
+    --foreground: 40 20% 95%;
+    --card: 214 64% 17%;
+    --card-foreground: 40 20% 95%;
+    --popover: 214 68% 14%;
+    --popover-foreground: 40 20% 95%;
+    --primary: 42 53% 54%;
+    --primary-foreground: 214 68% 14%;
+    --secondary: 213 17% 32%;
+    --secondary-foreground: 40 20% 95%;
+    --muted: 213 17% 32%;
+    --muted-foreground: 214 12% 65%;
+    --accent: 42 53% 54%;
+    --accent-foreground: 214 68% 14%;
+    --destructive: 0 65% 52%;
+    --destructive-foreground: 40 20% 95%;
+    --border: 214 25% 25%;
+    --input: 214 25% 25%;
+    --ring: 42 53% 54%;
+    --radius: 0rem;
+    --sidebar-background: 214 68% 14%;
+    --sidebar-foreground: 40 20% 95%;
+    --sidebar-primary: 42 53% 54%;
+    --sidebar-primary-foreground: 214 68% 14%;
+    --sidebar-accent: 213 17% 32%;
+    --sidebar-accent-foreground: 40 20% 95%;
+    --sidebar-border: 214 25% 25%;
+    --sidebar-ring: 42 53% 54%;
+  }
+}
+
+@layer base {
+  * { @apply border-border; }
+  html { scroll-behavior: smooth; }
+  body { @apply bg-background text-foreground; font-family: "Inter", sans-serif; }
+  button { cursor: pointer; }
+  :where(p, span, li, h1, h2, h3, h4, h5, h6, button, label) { overflow-wrap: anywhere; }
+}
+
+@layer components {
+  .font-display { font-family: "Montserrat", sans-serif; }
+  .font-mono { font-family: "DM Mono", monospace; }
+  .eyebrow { @apply text-[10px] font-bold uppercase tracking-[0.24em]; }
+}
+
+@keyframes rise { from { opacity: 0; transform: translateY(18px); } to { opacity: 1; transform: translateY(0); } }
+@keyframes hero-media-in { from { opacity: 0; transform: scale(1.04); } to { opacity: .8; transform: scale(1); } }
+@keyframes grid-drift { from { transform: translate3d(0, 0, 0); opacity: 0; } to { transform: translate3d(0, -16px, 0); opacity: .3; } }
+@keyframes title-in { from { opacity: 0; transform: translateY(28px); letter-spacing: .02em; } to { opacity: 1; transform: translateY(0); letter-spacing: -.055em; } }
+@keyframes glow-leverage { 0%, 100% { text-shadow: 0 0 0 rgba(201,162,75,0); filter: brightness(1); } 50% { text-shadow: 0 0 22px rgba(201,162,75,.42); filter: brightness(1.13); } }
+@keyframes section-in { from { opacity: 0; transform: translateY(28px); } to { opacity: 1; transform: translateY(0); } }
+@keyframes dashboard-pulse { 0%, 100% { box-shadow: 0 0 0 rgba(201,162,75,0); } 50% { box-shadow: 0 0 28px rgba(201,162,75,.08); } }
+.animate-rise { animation: rise .8s ease-out both; }
+.hero-media { animation: hero-media-in 1.4s cubic-bezier(.2,.7,.2,1) both; }
+.hero-image { animation: hero-media-in 1.4s cubic-bezier(.2,.7,.2,1) both; }
+.hero-grid { animation: grid-drift 1.5s ease-out .2s both; }
+.hero-header { animation: rise .7s ease-out .1s both; }
+.hero-eyebrow { animation: rise .7s ease-out .35s both; }
+.hero-title { animation: title-in 1s cubic-bezier(.2,.7,.2,1) .45s both; }
+.hero-actions { animation: rise .8s ease-out .8s both; }
+.hero-meta { animation: rise .8s ease-out 1s both; }
+.animate-leverage { animation: glow-leverage 3.2s ease-in-out 1.5s infinite; }
+.section-reveal { animation: section-in .9s ease-out both; }
+.dashboard-card { animation: dashboard-pulse 4s ease-in-out 1.2s infinite; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; scroll-behavior: auto !important; }
+}
