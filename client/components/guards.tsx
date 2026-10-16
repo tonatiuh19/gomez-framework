@@ -38,11 +38,13 @@ export function RequireAdmin({ children }: { children: ReactNode }) {
 }
 
 /**
- * Guest-only for /admin/login — if already authenticated, go to /admin.
+ * Guest-only for /admin/login — if already authenticated, go to /admin
+ * (or complete MCP OAuth return URL when present).
  */
 export function GuestAdminOnly({ children }: { children: ReactNode }) {
   const dispatch = useAppDispatch();
   const { user, sessionChecked, loading } = useAppSelector((s) => s.adminAuth);
+  const location = useLocation();
 
   useEffect(() => {
     if (!sessionChecked) {
@@ -55,6 +57,14 @@ export function GuestAdminOnly({ children }: { children: ReactNode }) {
   }
 
   if (user) {
+    const returnTo = new URLSearchParams(location.search).get("return") || "";
+    if (
+      returnTo.startsWith("/api/mcp/oauth/authorize")
+      && !returnTo.startsWith("//")
+    ) {
+      window.location.replace(returnTo);
+      return <AuthSpinner />;
+    }
     return <Navigate to="/admin" replace />;
   }
 

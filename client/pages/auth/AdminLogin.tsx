@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { Link, useLocation, useNavigate } from "react-router-dom";
+import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { useFormik } from "formik";
 import * as Yup from "yup";
@@ -26,9 +26,31 @@ export default function AdminLogin() {
   const dispatch = useAppDispatch();
   const navigate = useNavigate();
   const location = useLocation();
+  const [searchParams] = useSearchParams();
   const { requestingOtp, verifyingOtp, error, otpSentTo } = useAppSelector(
     (s) => s.adminAuth,
   );
+
+  const finishLogin = useCallback(() => {
+    const returnTo = searchParams.get("return") || "";
+    if (
+      returnTo.startsWith("/api/mcp/oauth/authorize")
+      && !returnTo.startsWith("//")
+    ) {
+      window.location.assign(returnTo);
+      return;
+    }
+    const from = (
+      location.state as {
+        from?: { pathname?: string; search?: string; hash?: string };
+      } | null
+    )?.from;
+    const target =
+      from?.pathname && from.pathname.startsWith("/admin")
+        ? `${from.pathname}${from.search || ""}${from.hash || ""}`
+        : "/admin";
+    navigate(target, { replace: true });
+  }, [searchParams, location.state, navigate]);
   const displayError = error
     ? formatApiError(error, t("common.error"))
     : null;
@@ -73,16 +95,7 @@ export default function AdminLogin() {
         }),
       );
       if (verifyOtp.fulfilled.match(result)) {
-        const from = (
-          location.state as {
-            from?: { pathname?: string; search?: string; hash?: string };
-          } | null
-        )?.from;
-        const target =
-          from?.pathname && from.pathname.startsWith("/admin")
-            ? `${from.pathname}${from.search || ""}${from.hash || ""}`
-            : "/admin";
-        navigate(target, { replace: true });
+        finishLogin();
       }
     },
   });
@@ -99,16 +112,7 @@ export default function AdminLogin() {
         verifyOtp({ email, code: cleaned, rememberDevice }),
       );
       if (verifyOtp.fulfilled.match(result)) {
-        const from = (
-          location.state as {
-            from?: { pathname?: string; search?: string; hash?: string };
-          } | null
-        )?.from;
-        const target =
-          from?.pathname && from.pathname.startsWith("/admin")
-            ? `${from.pathname}${from.search || ""}${from.hash || ""}`
-            : "/admin";
-        navigate(target, { replace: true });
+        finishLogin();
       }
     },
     [
@@ -117,8 +121,7 @@ export default function AdminLogin() {
       otpSentTo,
       emailForm.values.email,
       dispatch,
-      location.state,
-      navigate,
+      finishLogin,
       codeForm,
     ],
   );

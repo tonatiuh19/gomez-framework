@@ -199,10 +199,145 @@ export interface AdminUser {
   preferredLanguage: "en" | "es";
   phone: string | null;
   lastLoginAt: string | null;
+  /** WhatsApp assignee only (César / WHATSAPP_ASSIGNED_ADMIN_ID). */
+  whatsappEnabled?: boolean;
+  /** Same gate as WhatsApp — Conversations hub unlocked for assignee. */
+  conversationsEnabled?: boolean;
 }
 
 export interface AuthMeResponse {
   user: AdminUser;
+}
+
+/** CRM address-book contact (not pipeline clients). */
+export interface CrmContact {
+  id: number;
+  publicId: string;
+  firstName: string;
+  lastName: string;
+  email: string | null;
+  phone: string | null;
+  company: string | null;
+  preferredLanguage: "en" | "es";
+  adminNotes: string | null;
+  assignedAdminId: number | null;
+  createdByAdminId: number | null;
+  deletedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CrmContactWritePayload {
+  firstName: string;
+  lastName: string;
+  email?: string | null;
+  phone?: string | null;
+  company?: string | null;
+  preferredLanguage?: "en" | "es";
+  adminNotes?: string | null;
+  assignedAdminId?: number | null;
+  /** Required to create when a phone/email duplicate exists. */
+  confirmDuplicate?: boolean;
+}
+
+export interface CrmContactsListResponse {
+  contacts: CrmContact[];
+  pagination: {
+    page: number;
+    limit: number;
+    total: number;
+    totalPages: number;
+  };
+}
+
+export type ConversationHubKind = "contact" | "unknown";
+export type ConversationChannel = "whatsapp" | "internal";
+export type ConversationStatus = "open" | "snoozed" | "closed" | "archived";
+
+export interface ConversationHubItem {
+  kind: ConversationHubKind;
+  contactId: number;
+  displayName: string;
+  phone?: string | null;
+  email?: string | null;
+  lastMessageAt?: string | null;
+  lastMessagePreview?: string | null;
+  /** Direction of the newest message (inbound = customer wrote last). */
+  lastMessageDirection?: "inbound" | "outbound" | "internal" | "system" | null;
+  unreadCount: number;
+  status: ConversationStatus;
+  assignedAdminId?: number | null;
+  assignedAdminName?: string | null;
+  channels: ConversationChannel[];
+  primaryConversationId?: number | null;
+  crmContactId?: number | null;
+  unknownContactId?: number | null;
+}
+
+export interface ConversationMessage {
+  id: number;
+  conversationId: number;
+  direction: "inbound" | "outbound" | "internal" | "system";
+  channel: ConversationChannel;
+  body: string | null;
+  mediaUrl?: string | null;
+  mediaContentType?: string | null;
+  mediaFilename?: string | null;
+  fromAddress?: string | null;
+  toAddress?: string | null;
+  sentByAdminId?: number | null;
+  sentByAdminName?: string | null;
+  providerMessageId?: string | null;
+  providerStatus?: string | null;
+  templateName?: string | null;
+  errorMessage?: string | null;
+  metadataJson?: Record<string, unknown> | null;
+  createdAt: string;
+}
+
+export interface ConversationTemplate {
+  id: number;
+  name: string;
+  channel: ConversationChannel;
+  kind: "session" | "hsm";
+  subject: string | null;
+  body: string;
+  hsmName: string | null;
+  hsmLanguage: string | null;
+  isActive: boolean;
+  sortOrder: number;
+}
+
+export interface ConversationsAccessResponse {
+  enabled: boolean;
+  whatsappEnabled: boolean;
+  businessE164: string | null;
+}
+
+export interface ConversationsListResponse {
+  contacts: ConversationHubItem[];
+  pagination: {
+    page: number;
+    limit: number;
+    total: number;
+    totalPages: number;
+  };
+}
+
+export interface ConversationTimelineResponse {
+  kind: ConversationHubKind;
+  contact: ConversationHubItem;
+  messages: ConversationMessage[];
+}
+
+export interface ConversationSendResponse {
+  ok: boolean;
+  conversationId: number;
+  messageId: number;
+  providerStatus: string | null;
+  error: string | null;
+  contactId?: number;
+  unknownContactId?: number;
 }
 
 export interface AuthVerifyOtpResponse {

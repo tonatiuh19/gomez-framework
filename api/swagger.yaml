@@ -133,9 +133,201 @@ paths:
   /admin/integrations:
     get:
       tags: [Admin]
-      summary: Integration readiness (Blob / Resend / Anthropic configured flags — no secrets)
+      summary: Integration readiness (Blob / Resend / Anthropic / WhatsApp / Ably flags — no secrets)
       responses:
         "200": { description: OK }
+
+  /admin/me/ably-token:
+    get:
+      tags: [Admin]
+      summary: Mint Ably TokenRequest for realtime (notifications + conversations when assignee)
+      responses:
+        "200": { description: "{ tokenRequest }" }
+        "401": { description: Unauthorized }
+        "503": { description: ABLY_API_KEY not configured }
+
+  /admin/contacts:
+    get:
+      tags: [Contacts]
+      summary: List CRM address-book contacts
+      parameters:
+        - in: query
+          name: q
+          schema: { type: string }
+        - in: query
+          name: page
+          schema: { type: integer }
+        - in: query
+          name: limit
+          schema: { type: integer }
+      responses:
+        "200": { description: "{ contacts, pagination }" }
+        "401": { description: Unauthorized }
+    post:
+      tags: [Contacts]
+      summary: Create CRM contact (409 duplicate unless confirmDuplicate)
+      responses:
+        "201": { description: Created }
+        "409": { description: Duplicate phone/email }
+
+  /admin/contacts/{id}:
+    get:
+      tags: [Contacts]
+      summary: Get contact by id
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: integer }
+      responses:
+        "200": { description: "{ contact }" }
+        "404": { description: Not found }
+    put:
+      tags: [Contacts]
+      summary: Update contact
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: integer }
+      responses:
+        "200": { description: Updated }
+        "409": { description: Duplicate }
+    delete:
+      tags: [Contacts]
+      summary: Soft-delete contact
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: integer }
+      responses:
+        "200": { description: "{ ok: true }" }
+
+  /admin/conversations/access:
+    get:
+      tags: [Conversations]
+      summary: Whether current admin may use Conversations/WhatsApp (assignee lock)
+      responses:
+        "200": { description: "{ enabled, whatsappEnabled, businessE164 }" }
+
+  /admin/conversations/badge:
+    get:
+      tags: [Conversations]
+      summary: Unread conversations total (assignee only)
+      responses:
+        "200": { description: "{ unreadTotal }" }
+        "403": { description: conversations_locked }
+
+  /admin/conversations:
+    get:
+      tags: [Conversations]
+      summary: Hub inbox (CRM contacts + unknown WhatsApp senders)
+      responses:
+        "200": { description: "{ contacts, pagination }" }
+        "403": { description: conversations_locked }
+
+  /admin/conversations/contact/{kind}/{id}/timeline:
+    get:
+      tags: [Conversations]
+      summary: Timeline for contact|unknown hub row (marks read)
+      parameters:
+        - in: path
+          name: kind
+          required: true
+          schema: { type: string, enum: [contact, unknown] }
+        - in: path
+          name: id
+          required: true
+          schema: { type: integer }
+      responses:
+        "200": { description: "{ kind, contact, messages }" }
+        "403": { description: conversations_locked }
+
+  /admin/conversations/send:
+    post:
+      tags: [Conversations]
+      summary: Send WhatsApp text/media/template or internal note
+      description: >
+        Free-form WhatsApp text and media require an open 24h session window; outside it only templates send.
+        A WhatsApp reply clears the conversation's unread count.
+      responses:
+        "200": { description: "ConversationSendResponse (ok=false, error=session_window_closed for text/media outside 24h window)" }
+        "400": { description: Missing kind/id or invalid channel }
+        "403": { description: conversations_locked }
+
+  /admin/conversations/start:
+    post:
+      tags: [Conversations]
+      summary: Start conversation by phone (resolve contact or create unknown)
+      responses:
+        "200": { description: "{ kind, contact }" }
+        "403": { description: conversations_locked }
+
+  /admin/conversations/media/upload:
+    post:
+      tags: [Conversations]
+      summary: Upload media for outbound WhatsApp (multipart file → Vercel Blob)
+      responses:
+        "200": { description: "{ url, contentType, filename }" }
+        "403": { description: conversations_locked }
+
+  /admin/conversation-templates:
+    get:
+      tags: [Conversations]
+      summary: List session/HSM templates
+      responses:
+        "200": { description: "{ templates }" }
+    post:
+      tags: [Conversations]
+      summary: Create template
+      responses:
+        "201": { description: Created }
+
+  /admin/conversations/unknown/{id}/link:
+    post:
+      tags: [Conversations]
+      summary: Link unknown sender to CRM contact
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: integer }
+      responses:
+        "200": { description: Linked }
+
+  /admin/conversations/unknown/{id}/dismiss:
+    post:
+      tags: [Conversations]
+      summary: Dismiss unknown sender
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: integer }
+      responses:
+        "200": { description: Dismissed }
+
+  /webhooks/360dialog/whatsapp:
+    get:
+      tags: [Webhooks]
+      summary: Meta/360dialog hub.verify_token challenge
+      responses:
+        "200": { description: Echo hub.challenge }
+        "403": { description: Forbidden }
+    post:
+      tags: [Webhooks]
+      summary: Inbound WhatsApp messages + delivery statuses (Gomez number only)
+      parameters:
+        - in: header
+          name: X-Verify-Token
+          required: false
+          description: Must equal WHATSAPP_360DIALOG_VERIFY_TOKEN when that env var is set (360dialog webhook header)
+          schema: { type: string }
+      responses:
+        "200": { description: "{ ok, messages, statuses }" }
+        "401": { description: Missing or invalid X-Verify-Token }
+        "503": { description: D360_API_KEY not configured }
 
   /discovery:
     post:
@@ -453,7 +645,9 @@ paths:
       tags: [MCP]
       summary: >
         Call MCP tool (writes require confirm=true + confirm_phrase=CONFIRM).
-        Includes tasks/calendar/docs/reminders/team/notifications/send_email/tasks_attach.
+        Includes tasks/calendar/docs/reminders/team/notifications/send_email/tasks_attach,
+        contacts_* and WhatsApp hub tools (conversations_list/list_whatsapp, conversations_timeline,
+        send_whatsapp/send_wa/send_contact_whatsapp). conversations_timeline marks the chat read unless markRead=false.
         send_email uses branded Resend template; Reply-To = connected admin.
       responses: { "200": { description: OK }, "400": { description: Error } }
 
@@ -463,26 +657,63 @@ paths:
       summary: Recent MCP tool audit log
       responses: { "200": { description: OK } }
 
+  /.well-known/oauth-authorization-server:
+    get:
+      tags: [MCP]
+      summary: OAuth authorization server metadata (root probe)
+      security: []
+      responses: { "200": { description: OK } }
+
   /.well-known/oauth-authorization-server/api/mcp:
     get:
       tags: [MCP]
-      summary: OAuth authorization server metadata (Claude/Cursor connectors)
+      summary: OAuth AS metadata (path-aware; issuer = /api/mcp)
       security: []
       responses: { "200": { description: OK } }
+
+  /.well-known/oauth-protected-resource:
+    get:
+      tags: [MCP]
+      summary: OAuth protected resource metadata (RFC 9728)
+      security: []
+      responses: { "200": { description: OK } }
+
+  /.well-known/oauth-protected-resource/api/mcp:
+    get:
+      tags: [MCP]
+      summary: Protected resource metadata for /api/mcp
+      security: []
+      responses: { "200": { description: OK } }
+
+  /mcp:
+    get:
+      tags: [MCP]
+      summary: MCP resource probe (401 + WWW-Authenticate → OAuth PRM)
+      security: []
+      responses: { "401": { description: Unauthorized with PRM challenge } }
+    post:
+      tags: [MCP]
+      summary: Streamable HTTP MCP JSON-RPC (initialize, tools/list, tools/call)
+      description: >
+        Write tools declare confirm (boolean) and confirm_phrase (must be CONFIRM) in inputSchema.
+        Omit confirm for a dry-run preview; pass both to execute.
+      responses:
+        "200": { description: JSON-RPC response }
+        "401": { description: Unauthorized }
 
   /mcp/oauth/register:
     post:
       tags: [MCP]
-      summary: Dynamic client registration (known Claude/Cursor/loopback redirect URIs only)
+      summary: Dynamic client registration (public client; scope gomez.crm.read; known Claude/Cursor/loopback redirect URIs only)
       security: []
       responses:
-        "201": { description: Registered }
+        "201": { description: Registered (no client_secret for token_endpoint_auth_method none) }
         "400": { description: invalid_redirect_uri }
 
   /mcp/oauth/authorize:
     get:
       tags: [MCP]
-      summary: Authorize MCP client (requires admin session; PKCE S256 + redirect allowlist)
+      summary: Authorize MCP client (requires admin session; PKCE S256 + redirect allowlist; scope gomez.crm.read)
       responses:
         "302": { description: Redirect with code }
         "400": { description: Invalid client/redirect/PKCE }
@@ -490,7 +721,7 @@ paths:
   /mcp/oauth/token:
     post:
       tags: [MCP]
-      summary: Exchange authorization code (PKCE verifier required)
+      summary: Exchange authorization code or refresh_token (PKCE verifier required; returns bearer + gomez.crm.read)
       security: []
       responses:
         "200": { description: access_token }

@@ -2,6 +2,9 @@ import dotenv from "dotenv";
 dotenv.config({ override: false });
 
 import type { VercelRequest, VercelResponse } from "@vercel/node";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import { ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import cookieParser from "cookie-parser";
 import cors from "cors";
 import crypto from "crypto";
@@ -15,8 +18,22 @@ import jwt from "jsonwebtoken";
 import multer from "multer";
 import mysql, { type Pool, type RowDataPacket, type ResultSetHeader } from "mysql2/promise";
 import { Resend } from "resend";
+import { z } from "zod";
 import type {
   AdminUser,
+  ConversationChannel,
+  ConversationHubItem,
+  ConversationHubKind,
+  ConversationMessage,
+  ConversationSendResponse,
+  ConversationStatus,
+  ConversationTemplate,
+  ConversationsAccessResponse,
+  ConversationsListResponse,
+  ConversationTimelineResponse,
+  CrmContact,
+  CrmContactWritePayload,
+  CrmContactsListResponse,
   CrmTaskPriority,
   DemoResponse,
   DiscoveryChapterKey,
@@ -59,15 +76,36 @@ function buildCorsAllowedOrigins(): string[] {
     .split(",")
     .map((s) => s.trim())
     .filter(Boolean);
+  const site = (() => {
+    try {
+      return (
+        process.env.VITE_PUBLIC_SITE_URL?.trim().replace(/\/+$/, "") ||
+        process.env.SITE_URL?.trim().replace(/\/+$/, "") ||
+        "https://www.go-mez.com"
+      );
+    } catch {
+      return "https://www.go-mez.com";
+    }
+  })();
   const defaults = [
     "http://localhost:8080",
     "https://localhost:8080",
     "http://127.0.0.1:8080",
     "https://127.0.0.1:8080",
+    "https://go-mez.com",
+    "https://www.go-mez.com",
     "https://gomezframework.com",
     "https://www.gomezframework.com",
+    // Claude / Cursor browser connectors (credentialed MCP OAuth + tool calls)
+    "https://claude.ai",
+    "https://www.claude.ai",
+    "https://claude.com",
+    "https://www.claude.com",
+    "https://cursor.com",
+    "https://www.cursor.com",
+    site,
   ];
-  return [...new Set([...defaults, ...fromEnv])];
+  return [...new Set([...defaults, ...fromEnv].filter(Boolean))];
 }
 
 const CORS_ALLOWED_ORIGINS = buildCorsAllowedOrigins();
@@ -128,11 +166,165 @@ function getResend(): Resend | null {
 }
 
 function siteOrigin(): string {
-  return (
+  const raw =
     process.env.VITE_PUBLIC_SITE_URL?.trim().replace(/\/+$/, "") ||
     process.env.SITE_URL?.trim().replace(/\/+$/, "") ||
-    "https://gomezframework.com"
-  );
+    "https://www.go-mez.com";
+  // Prefer www canonical — apex go-mez.com 308s and breaks OAuth clients that
+  // do not follow redirects on discovery / DCR.
+  if (raw === "https://go-mez.com" || raw === "http://go-mez.com") {
+    return "https://www.go-mez.com";
+  }
+  return raw;
+}
+
+function mcpResourceUrl(): string {
+  return `${siteOrigin()}/api/mcp`;
+}
+
+/** OFG/DockNow-style product scope — avoid bare "mcp" (Claude may discard token). */
+const MCP_SCOPE = "gomez.crm.read";
+
+function mcpOauthAuthorizationServerMetadata() {
+  const issuer = mcpResourceUrl();
+  return {
+    issuer,
+    authorization_endpoint: `${issuer}/oauth/authorize`,
+    token_endpoint: `${issuer}/oauth/token`,
+    registration_endpoint: `${issuer}/oauth/register`,
+    revocation_endpoint: `${issuer}/oauth/revoke`,
+    response_types_supported: ["code"],
+    grant_types_supported: ["authorization_code", "refresh_token"],
+    code_challenge_methods_supported: ["S256"],
+    token_endpoint_auth_methods_supported: ["none", "client_secret_post"],
+    scopes_supported: [MCP_SCOPE],
+    resource_indicator_parameter_supported: true,
+  };
+}
+
+function mcpOauthProtectedResourceMetadata() {
+  const resource = mcpResourceUrl();
+  return {
+    resource,
+    authorization_servers: [resource],
+    bearer_methods_supported: ["header"],
+    scopes_supported: [MCP_SCOPE],
+    resource_name: "Gomez Framework CRM",
+  };
+}
+
+export function mcpOauthReturnPathAllowed(raw: string): boolean {
+  if (!raw.startsWith("/api/mcp/oauth/authorize")) return false;
+  try {
+    const u = new URL(raw, "https://www.go-mez.com");
+    return u.pathname === "/api/mcp/oauth/authorize";
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Claude (web/mobile connectors) silently drops entire tool catalogs when
+ * tools/list includes newer MCP fields (`execution`, `annotations`, `title`,
+ * `outputSchema`) or JSON Schema metadata (`$schema`, empty `additionalProperties`).
+ * Keep wire responses to { name, description, inputSchema }.
+ */
+export function sanitizeMcpJsonRpcForClaude(raw: string): string {
+  if (!raw || (!raw.trimStart().startsWith("{") && !raw.trimStart().startsWith("["))) {
+    return raw;
+  }
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    const messages = Array.isArray(parsed) ? parsed : [parsed];
+    let changed = false;
+    for (const msg of messages) {
+      if (!msg || typeof msg !== "object") continue;
+      const m = msg as Record<string, unknown>;
+      const result = m.result;
+      if (!result || typeof result !== "object") continue;
+      const r = result as Record<string, unknown>;
+
+      if (Array.isArray(r.tools)) {
+        r.tools = r.tools.map((tool) => {
+          if (!tool || typeof tool !== "object") return tool;
+          const t = tool as Record<string, unknown>;
+          const inputSchema: Record<string, unknown> =
+            t.inputSchema && typeof t.inputSchema === "object" && !Array.isArray(t.inputSchema)
+              ? { ...(t.inputSchema as Record<string, unknown>) }
+              : { type: "object", properties: {} };
+          delete inputSchema.$schema;
+          if (
+            inputSchema.additionalProperties &&
+            typeof inputSchema.additionalProperties === "object" &&
+            !Array.isArray(inputSchema.additionalProperties) &&
+            Object.keys(inputSchema.additionalProperties as object).length === 0
+          ) {
+            delete inputSchema.additionalProperties;
+          }
+          return {
+            name: t.name,
+            description: t.description,
+            inputSchema,
+          };
+        });
+        changed = true;
+      }
+
+      // Prefer bare tools capability — listChanged confuses some Claude clients.
+      const caps = r.capabilities;
+      if (caps && typeof caps === "object") {
+        const c = caps as Record<string, unknown>;
+        if (c.tools && typeof c.tools === "object" && !Array.isArray(c.tools)) {
+          if (Object.keys(c.tools as object).length > 0) {
+            c.tools = {};
+            changed = true;
+          }
+        }
+      }
+
+      if ("instructions" in r) {
+        delete r.instructions;
+        changed = true;
+      }
+    }
+    if (!changed) return raw;
+    return JSON.stringify(Array.isArray(parsed) ? messages : messages[0]);
+  } catch {
+    return raw;
+  }
+}
+
+/** Claude-safe tool list: name + description + plain JSON Schema only. */
+export function mcpToolsListForClaude(
+  tools: Array<{ name: string; description: string; inputSchema: Record<string, unknown> }>,
+): Array<{ name: string; description: string; inputSchema: Record<string, unknown> }> {
+  return tools.map((t) => {
+    const schema: Record<string, unknown> = { ...(t.inputSchema || {}) };
+    delete schema.$schema;
+    if (
+      schema.additionalProperties &&
+      typeof schema.additionalProperties === "object" &&
+      !Array.isArray(schema.additionalProperties) &&
+      Object.keys(schema.additionalProperties as object).length === 0
+    ) {
+      delete schema.additionalProperties;
+    }
+    if (!schema.type) schema.type = "object";
+    if (!schema.properties) schema.properties = {};
+    return {
+      name: t.name,
+      description: t.description,
+      inputSchema: schema,
+    };
+  });
+}
+
+/** Build admin-login URL that returns to MCP authorize after OTP. */
+function mcpOauthLoginRedirectUrl(authorizePathAndQuery: string): string {
+  const path = authorizePathAndQuery.startsWith("/")
+    ? authorizePathAndQuery
+    : `/${authorizePathAndQuery}`;
+  return `${siteOrigin()}/admin/login?return=${encodeURIComponent(path)}`;
 }
 
 function mailFrom(): string {
@@ -186,6 +378,17 @@ function sha256(value: string): string {
   return crypto.createHash("sha256").update(value).digest("hex");
 }
 
+/**
+ * RFC 6750: auth-scheme is case-insensitive. Claude may send `bearer` when our
+ * token response used token_type "bearer" — a strict `Bearer ` check then 401s
+ * in 0ms (no DB) and surfaces as "rejected the credentials it just issued".
+ */
+export function parseBearerAuthorization(header: string | undefined | null): string | null {
+  if (!header || typeof header !== "string") return null;
+  const m = /^\s*Bearer\s+(\S+)\s*$/i.exec(header);
+  return m?.[1] || null;
+}
+
 function generateOtpCode(): string {
   return String(crypto.randomInt(0, 1_000_000)).padStart(6, "0");
 }
@@ -230,9 +433,7 @@ function verifyAdminToken(token: string): AdminJwtPayload | null {
 function readAdminToken(req: Request): string | null {
   const cookie = req.cookies?.[ADMIN_COOKIE];
   if (typeof cookie === "string" && cookie) return cookie;
-  const header = req.headers.authorization;
-  if (header?.startsWith("Bearer ")) return header.slice(7).trim() || null;
-  return null;
+  return parseBearerAuthorization(req.headers.authorization);
 }
 
 function setAdminSessionCookie(
@@ -431,9 +632,7 @@ async function requireAdmin(
   next: NextFunction,
 ): Promise<void> {
   try {
-    const bearer = req.headers.authorization?.startsWith("Bearer ")
-      ? req.headers.authorization.slice(7).trim()
-      : null;
+    const bearer = parseBearerAuthorization(req.headers.authorization);
 
     // MCP OAuth access token (per connected admin — any platform_owner or admin)
     if (bearer) {
@@ -743,17 +942,7 @@ function loopbackRedirectOk(requested: string, registered: string): boolean {
   }
 }
 
-export function mcpRedirectUriAllowed(requested: string, registered: string[]): boolean {
-  if (!requested) return false;
-  if (registered.some((r) => r === requested || loopbackRedirectOk(requested, r))) {
-    return true;
-  }
-  return KNOWN_MCP_REDIRECT_URIS.some(
-    (r) => r === requested || loopbackRedirectOk(requested, r),
-  );
-}
-
-/** DCR: known Claude/Cursor callbacks, loopback http, or cursor: — never arbitrary https. */
+/** DCR: Claude/Cursor callbacks, loopback http, or cursor: — never arbitrary https. */
 export function mcpRedirectUriOkForRegistration(uri: string): boolean {
   try {
     const u = new URL(uri);
@@ -765,6 +954,18 @@ export function mcpRedirectUriOkForRegistration(uri: string): boolean {
       return true;
     }
     if (u.protocol === "https:") {
+      const host = u.hostname.toLowerCase();
+      // Claude / Cursor first-party hosts — path may change over time
+      if (
+        host === "claude.ai"
+        || host === "www.claude.ai"
+        || host === "claude.com"
+        || host === "www.claude.com"
+        || host === "cursor.com"
+        || host === "www.cursor.com"
+      ) {
+        return true;
+      }
       return KNOWN_MCP_REDIRECT_URIS.some(
         (r) => r === uri || loopbackRedirectOk(uri, r),
       );
@@ -773,6 +974,17 @@ export function mcpRedirectUriOkForRegistration(uri: string): boolean {
   } catch {
     return false;
   }
+}
+
+export function mcpRedirectUriAllowed(requested: string, registered: string[]): boolean {
+  if (!requested) return false;
+  if (registered.some((r) => r === requested || loopbackRedirectOk(requested, r))) {
+    return true;
+  }
+  if (mcpRedirectUriOkForRegistration(requested)) return true;
+  return KNOWN_MCP_REDIRECT_URIS.some(
+    (r) => r === requested || loopbackRedirectOk(requested, r),
+  );
 }
 
 export function verifyPkceS256(verifier: string, challenge: string): boolean {
@@ -1652,6 +1864,1287 @@ function nextChapter(key: DiscoveryChapterKey): DiscoveryChapterKey {
   return CHAPTER_ORDER[idx + 1];
 }
 
+// ============================================================================
+// WHATSAPP / CONVERSATIONS / CONTACTS (injected — keep in sync with
+// api/whatsapp360dialog.ts pure helpers; do NOT runtime-import sibling)
+// ============================================================================
+
+const WHATSAPP_360_API_BASE = "https://waba-v2.360dialog.io";
+const WHATSAPP_MAX_BODY_CHARS = 4096;
+const WHATSAPP_DEFAULT_ASSIGNEE_PHONE_LAST10 = "9513783429";
+const WHATSAPP_BUSINESS_E164_DEFAULT = "+19513783429";
+
+function whatsapp360dialogApiKey(env: NodeJS.ProcessEnv = process.env): string {
+  return String(env.D360_API_KEY || "").trim();
+}
+
+function whatsapp360dialogEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return !!whatsapp360dialogApiKey(env);
+}
+
+function whatsapp360dialogVerifyToken(env: NodeJS.ProcessEnv = process.env): string {
+  return String(env.WHATSAPP_360DIALOG_VERIFY_TOKEN || "").trim();
+}
+
+function whatsappBusinessE164(env: NodeJS.ProcessEnv = process.env): string {
+  const raw = String(env.WHATSAPP_BUSINESS_E164 || "").trim();
+  return raw || WHATSAPP_BUSINESS_E164_DEFAULT;
+}
+
+function whatsappDigits(raw: string | null | undefined): string {
+  return String(raw || "").replace(/\D/g, "");
+}
+
+function whatsappToE164(raw: string | null | undefined): string {
+  const digits = whatsappDigits(raw);
+  if (!digits) return "";
+  if (digits.length === 10) return `+1${digits}`;
+  if (digits.length === 11 && digits.startsWith("1")) return `+${digits}`;
+  // Mexico mobiles: WhatsApp wa_id keeps the legacy "1" (521XXXXXXXXXX); canonical E.164 is +52XXXXXXXXXX.
+  if (digits.length === 13 && digits.startsWith("521")) return `+52${digits.slice(3)}`;
+  return `+${digits}`;
+}
+
+/**
+ * 360dialog sends the configured webhook header `X-Verify-Token` on every POST.
+ * When WHATSAPP_360DIALOG_VERIFY_TOKEN is set, the header must match (constant-time).
+ */
+function whatsappWebhookTokenValid(
+  headerValue: string | string[] | undefined,
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  const expected = whatsapp360dialogVerifyToken(env);
+  if (!expected) return true;
+  const got = String(Array.isArray(headerValue) ? headerValue[0] : headerValue || "").trim();
+  const a = Buffer.from(got);
+  const b = Buffer.from(expected);
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+function adminPhoneMatchesWhatsappAssignee(
+  adminPhone: string | null | undefined,
+  last10 = WHATSAPP_DEFAULT_ASSIGNEE_PHONE_LAST10,
+): boolean {
+  const digits = whatsappDigits(adminPhone);
+  if (!digits || !last10) return false;
+  return digits.slice(-10) === last10;
+}
+
+type Whatsapp360InboundMessage = {
+  providerMessageId: string;
+  fromWaId: string;
+  fromE164: string;
+  type: string;
+  textBody: string;
+  timestamp?: string;
+  profileName?: string | null;
+  mediaId?: string | null;
+  mimeType?: string | null;
+};
+
+type Whatsapp360StatusUpdate = {
+  providerMessageId: string;
+  status: string;
+  recipientId?: string;
+  errors?: string | null;
+};
+
+type Whatsapp360ParsedWebhook = {
+  messages: Whatsapp360InboundMessage[];
+  statuses: Whatsapp360StatusUpdate[];
+};
+
+function inboundBodyFromMessage(msg: Record<string, unknown>): {
+  type: string;
+  textBody: string;
+  mediaId?: string | null;
+  mimeType?: string | null;
+} {
+  const type = String(msg.type || "unknown");
+  if (type === "text") {
+    const text = msg.text as { body?: string } | undefined;
+    return { type, textBody: String(text?.body || "") };
+  }
+  if (type === "button") {
+    const button = msg.button as { text?: string; payload?: string } | undefined;
+    return {
+      type,
+      textBody: String(button?.text || button?.payload || "[button]"),
+    };
+  }
+  if (type === "interactive") {
+    const interactive = msg.interactive as
+      | {
+          type?: string;
+          button_reply?: { title?: string };
+          list_reply?: { title?: string };
+        }
+      | undefined;
+    const title =
+      interactive?.button_reply?.title ||
+      interactive?.list_reply?.title ||
+      interactive?.type ||
+      "interactive";
+    return { type, textBody: String(title) };
+  }
+  if (
+    type === "image" ||
+    type === "audio" ||
+    type === "video" ||
+    type === "document" ||
+    type === "sticker"
+  ) {
+    const media = msg[type] as
+      | { id?: string; mime_type?: string; caption?: string; filename?: string }
+      | undefined;
+    const caption = String(media?.caption || "").trim();
+    const filename = String(media?.filename || "").trim();
+    const label = caption || filename || `[${type}]`;
+    return {
+      type,
+      textBody: label,
+      mediaId: media?.id ? String(media.id) : null,
+      mimeType: media?.mime_type ? String(media.mime_type) : null,
+    };
+  }
+  if (type === "reaction") {
+    const reaction = msg.reaction as { emoji?: string } | undefined;
+    const emoji = String(reaction?.emoji || "").trim();
+    return { type, textBody: emoji ? `[reaction ${emoji}]` : "[reaction removed]" };
+  }
+  if (type === "unsupported") {
+    // WhatsApp withholds content it can't deliver to the API (view-once, polls, newer message kinds).
+    const errors = Array.isArray(msg.errors) ? (msg.errors as Array<{ title?: string }>) : [];
+    const reason = String(errors[0]?.title || "").trim();
+    return {
+      type,
+      textBody: `[unsupported${reason ? `: ${reason}` : ""} — open WhatsApp on the phone to see it]`,
+    };
+  }
+  return { type, textBody: `[${type}]` };
+}
+
+function parseWhatsapp360WebhookPayload(body: unknown): Whatsapp360ParsedWebhook {
+  const messages: Whatsapp360InboundMessage[] = [];
+  const statuses: Whatsapp360StatusUpdate[] = [];
+  const root = body as {
+    entry?: Array<{
+      changes?: Array<{
+        value?: {
+          messages?: Array<Record<string, unknown>>;
+          statuses?: Array<Record<string, unknown>>;
+          contacts?: Array<{ wa_id?: string; profile?: { name?: string } }>;
+        };
+      }>;
+    }>;
+  };
+  const entries = Array.isArray(root?.entry) ? root.entry : [];
+  for (const entry of entries) {
+    const changes = Array.isArray(entry?.changes) ? entry.changes : [];
+    for (const change of changes) {
+      const value = change?.value || {};
+      const contacts = Array.isArray(value.contacts) ? value.contacts : [];
+      const nameByWa = new Map<string, string>();
+      for (const c of contacts) {
+        const wa = whatsappDigits(c?.wa_id);
+        const name = String(c?.profile?.name || "").trim();
+        if (wa && name) nameByWa.set(wa, name);
+      }
+      const msgs = Array.isArray(value.messages) ? value.messages : [];
+      for (const msg of msgs) {
+        const fromWaId = whatsappDigits(String(msg.from || ""));
+        if (!fromWaId) continue;
+        const providerMessageId = String(msg.id || "").trim();
+        if (!providerMessageId) continue;
+        const parsed = inboundBodyFromMessage(msg);
+        messages.push({
+          providerMessageId,
+          fromWaId,
+          fromE164: whatsappToE164(fromWaId),
+          type: parsed.type,
+          textBody: parsed.textBody,
+          timestamp: msg.timestamp != null ? String(msg.timestamp) : undefined,
+          profileName: nameByWa.get(fromWaId) || null,
+          mediaId: parsed.mediaId ?? null,
+          mimeType: parsed.mimeType ?? null,
+        });
+      }
+      const sts = Array.isArray(value.statuses) ? value.statuses : [];
+      for (const st of sts) {
+        const providerMessageId = String(st.id || "").trim();
+        if (!providerMessageId) continue;
+        const status = String(st.status || "")
+          .trim()
+          .toLowerCase();
+        const errors = Array.isArray(st.errors)
+          ? JSON.stringify(st.errors).slice(0, 500)
+          : null;
+        statuses.push({
+          providerMessageId,
+          status,
+          recipientId: st.recipient_id != null ? String(st.recipient_id) : undefined,
+          errors,
+        });
+      }
+    }
+  }
+  return { messages, statuses };
+}
+
+function mapWhatsapp360ProviderStatus(status: string): string {
+  const s = String(status || "")
+    .trim()
+    .toLowerCase();
+  if (s === "sent" || s === "delivered" || s === "read" || s === "failed") return s;
+  if (s === "accepted" || s === "queued") return "accepted";
+  return s || "unknown";
+}
+
+function whatsappBodyWithinLimit(body: string, max = WHATSAPP_MAX_BODY_CHARS): boolean {
+  return [...String(body || "")].length <= max;
+}
+
+function withinWhatsappSessionWindow(
+  lastInboundAt: Date | string | null | undefined,
+  now = new Date(),
+  windowMs = 24 * 60 * 60 * 1000,
+): boolean {
+  if (!lastInboundAt) return false;
+  const t =
+    lastInboundAt instanceof Date
+      ? lastInboundAt.getTime()
+      : new Date(lastInboundAt).getTime();
+  if (!Number.isFinite(t)) return false;
+  return now.getTime() - t <= windowMs;
+}
+
+function isMysqlDuplicateEntry(err: unknown): boolean {
+  const e = err as { code?: string; errno?: number };
+  return e.code === "ER_DUP_ENTRY" || e.errno === 1062;
+}
+
+let whatsappAssigneeCache: { at: number; id: number | null } = { at: 0, id: null };
+
+async function resolveWhatsappAssigneeAdminId(): Promise<number | null> {
+  const envId = Number(process.env.WHATSAPP_ASSIGNED_ADMIN_ID || 0);
+  if (envId > 0) return envId;
+  const now = Date.now();
+  if (now - whatsappAssigneeCache.at < 60_000) return whatsappAssigneeCache.id;
+  let id: number | null = null;
+  try {
+    const [rows] = await getPool().query<RowDataPacket[]>(
+      `SELECT id, phone FROM admins WHERE status = 'active'`,
+    );
+    for (const r of rows) {
+      if (adminPhoneMatchesWhatsappAssignee(r.phone ? String(r.phone) : null)) {
+        id = Number(r.id);
+        break;
+      }
+    }
+  } catch (e) {
+    console.error("[wa] resolve assignee", e);
+  }
+  whatsappAssigneeCache = { at: now, id };
+  return id;
+}
+
+async function adminMayUseWhatsapp(admin: AdminUser): Promise<boolean> {
+  if (!whatsapp360dialogEnabled()) return false;
+  const assigneeId = await resolveWhatsappAssigneeAdminId();
+  if (!assigneeId) return false;
+  return admin.id === assigneeId;
+}
+
+async function enrichAdminUserCapabilities(admin: AdminUser): Promise<AdminUser> {
+  const whatsappEnabled = await adminMayUseWhatsapp(admin);
+  return {
+    ...admin,
+    whatsappEnabled,
+    conversationsEnabled: whatsappEnabled,
+  };
+}
+
+async function wa360Fetch(
+  path: string,
+  init?: RequestInit,
+): Promise<globalThis.Response> {
+  const key = whatsapp360dialogApiKey();
+  if (!key) throw new Error("D360_API_KEY not configured");
+  const url = path.startsWith("http") ? path : `${WHATSAPP_360_API_BASE}${path}`;
+  return fetch(url, {
+    ...init,
+    headers: {
+      "D360-API-KEY": key,
+      "Content-Type": "application/json",
+      ...(init?.headers as Record<string, string> | undefined),
+    },
+  });
+}
+
+async function sendWhatsapp360Text(toE164: string, body: string): Promise<{
+  providerMessageId: string | null;
+  providerStatus: string | null;
+  error: string | null;
+}> {
+  const to = whatsappDigits(toE164);
+  if (!to) return { providerMessageId: null, providerStatus: null, error: "Invalid recipient" };
+  if (!whatsappBodyWithinLimit(body)) {
+    return { providerMessageId: null, providerStatus: null, error: "Message exceeds WhatsApp length limit" };
+  }
+  if (process.env.VITEST === "true") {
+    return { providerMessageId: `vitest-${Date.now()}`, providerStatus: "accepted", error: null };
+  }
+  try {
+    const res = await wa360Fetch("/messages", {
+      method: "POST",
+      body: JSON.stringify({
+        messaging_product: "whatsapp",
+        recipient_type: "individual",
+        to,
+        type: "text",
+        text: { body },
+      }),
+    });
+    const data = (await res.json().catch(() => ({}))) as {
+      messages?: Array<{ id?: string }>;
+      error?: { message?: string };
+    };
+    if (!res.ok) {
+      return {
+        providerMessageId: null,
+        providerStatus: "failed",
+        error: String(data?.error?.message || res.statusText || "Send failed"),
+      };
+    }
+    const providerMessageId = data.messages?.[0]?.id ? String(data.messages[0].id) : null;
+    return { providerMessageId, providerStatus: "accepted", error: null };
+  } catch (e) {
+    console.error("[wa] send text", e);
+    return { providerMessageId: null, providerStatus: "failed", error: "Could not send WhatsApp message" };
+  }
+}
+
+async function sendWhatsapp360Template(opts: {
+  to: string;
+  name: string;
+  language: string;
+  components?: unknown[];
+}): Promise<{
+  providerMessageId: string | null;
+  providerStatus: string | null;
+  error: string | null;
+}> {
+  const to = whatsappDigits(opts.to);
+  if (!to) return { providerMessageId: null, providerStatus: null, error: "Invalid recipient" };
+  if (process.env.VITEST === "true") {
+    return { providerMessageId: `vitest-tpl-${Date.now()}`, providerStatus: "accepted", error: null };
+  }
+  try {
+    const template: Record<string, unknown> = {
+      name: opts.name,
+      language: { code: opts.language },
+    };
+    if (opts.components?.length) template.components = opts.components;
+    const res = await wa360Fetch("/messages", {
+      method: "POST",
+      body: JSON.stringify({
+        messaging_product: "whatsapp",
+        to,
+        type: "template",
+        template,
+      }),
+    });
+    const data = (await res.json().catch(() => ({}))) as {
+      messages?: Array<{ id?: string }>;
+      error?: { message?: string };
+    };
+    if (!res.ok) {
+      return {
+        providerMessageId: null,
+        providerStatus: "failed",
+        error: String(data?.error?.message || res.statusText || "Template send failed"),
+      };
+    }
+    const providerMessageId = data.messages?.[0]?.id ? String(data.messages[0].id) : null;
+    return { providerMessageId, providerStatus: "accepted", error: null };
+  } catch (e) {
+    console.error("[wa] send template", e);
+    return { providerMessageId: null, providerStatus: "failed", error: "Could not send WhatsApp template" };
+  }
+}
+
+async function sendWhatsapp360Media(opts: {
+  to: string;
+  type: "image" | "document" | "audio" | "video";
+  link: string;
+  caption?: string;
+  filename?: string;
+}): Promise<{
+  providerMessageId: string | null;
+  providerStatus: string | null;
+  error: string | null;
+}> {
+  const to = whatsappDigits(opts.to);
+  if (!to || !opts.link.trim()) {
+    return { providerMessageId: null, providerStatus: null, error: "Invalid recipient or media link" };
+  }
+  if (process.env.VITEST === "true") {
+    return { providerMessageId: `vitest-media-${Date.now()}`, providerStatus: "accepted", error: null };
+  }
+  try {
+    const mediaPayload: Record<string, unknown> = { link: opts.link.trim() };
+    if (opts.caption?.trim()) mediaPayload.caption = opts.caption.trim().slice(0, 1024);
+    if (opts.type === "document" && opts.filename?.trim()) {
+      mediaPayload.filename = opts.filename.trim().slice(0, 240);
+    }
+    const res = await wa360Fetch("/messages", {
+      method: "POST",
+      body: JSON.stringify({
+        messaging_product: "whatsapp",
+        to,
+        type: opts.type,
+        [opts.type]: mediaPayload,
+      }),
+    });
+    const data = (await res.json().catch(() => ({}))) as {
+      messages?: Array<{ id?: string }>;
+      error?: { message?: string };
+    };
+    if (!res.ok) {
+      return {
+        providerMessageId: null,
+        providerStatus: "failed",
+        error: String(data?.error?.message || res.statusText || "Media send failed"),
+      };
+    }
+    const providerMessageId = data.messages?.[0]?.id ? String(data.messages[0].id) : null;
+    return { providerMessageId, providerStatus: "accepted", error: null };
+  } catch (e) {
+    console.error("[wa] send media", e);
+    return { providerMessageId: null, providerStatus: "failed", error: "Could not send WhatsApp media" };
+  }
+}
+
+async function downloadWhatsapp360MediaToBlob(mediaId: string): Promise<{
+  url: string;
+  contentType: string;
+  filename: string;
+} | null> {
+  const id = String(mediaId || "").trim();
+  if (!id) return null;
+  if (process.env.VITEST === "true") {
+    return { url: `https://example.test/wa/${id}`, contentType: "application/octet-stream", filename: `${id}.bin` };
+  }
+  const key = whatsapp360dialogApiKey();
+  if (!key || !process.env.BLOB_READ_WRITE_TOKEN?.trim()) return null;
+  try {
+    const metaRes = await fetch(`${WHATSAPP_360_API_BASE}/${encodeURIComponent(id)}`, {
+      headers: { "D360-API-KEY": key },
+    });
+    if (!metaRes.ok) return null;
+    const meta = (await metaRes.json()) as { url?: string; mime_type?: string };
+    const downloadUrl = String(meta.url || "").trim();
+    if (!downloadUrl) return null;
+    const binRes = await fetch(downloadUrl, { headers: { "D360-API-KEY": key } });
+    if (!binRes.ok) return null;
+    const contentType =
+      String(meta.mime_type || binRes.headers.get("content-type") || "application/octet-stream").split(";")[0];
+    const ext =
+      contentType.includes("jpeg") ? "jpg"
+      : contentType.includes("png") ? "png"
+      : contentType.includes("pdf") ? "pdf"
+      : contentType.includes("ogg") ? "ogg"
+      : "bin";
+    const filename = `wa-${id.slice(0, 32)}.${ext}`;
+    const buf = Buffer.from(await binRes.arrayBuffer());
+    const { put } = await import("@vercel/blob");
+    const uploaded = await put(`wa/${Date.now()}-${filename}`, buf, {
+      access: "public",
+      contentType,
+      token: process.env.BLOB_READ_WRITE_TOKEN,
+    });
+    return { url: uploaded.url, contentType, filename };
+  } catch (e) {
+    console.error("[wa] media download", e);
+    return null;
+  }
+}
+
+function mapCrmContactRow(r: RowDataPacket): CrmContact {
+  return {
+    id: Number(r.id),
+    publicId: String(r.public_id),
+    firstName: String(r.first_name),
+    lastName: String(r.last_name),
+    email: r.email ? String(r.email) : null,
+    phone: r.phone ? String(r.phone) : null,
+    company: r.company ? String(r.company) : null,
+    preferredLanguage: (r.preferred_language as "en" | "es") || "en",
+    adminNotes: r.admin_notes ? String(r.admin_notes) : null,
+    assignedAdminId: r.assigned_admin_id != null ? Number(r.assigned_admin_id) : null,
+    createdByAdminId: r.created_by_admin_id != null ? Number(r.created_by_admin_id) : null,
+    deletedAt: r.deleted_at ? new Date(r.deleted_at).toISOString() : null,
+    createdAt: new Date(r.created_at).toISOString(),
+    updatedAt: new Date(r.updated_at).toISOString(),
+  };
+}
+
+function contactDisplayName(first: string, last: string): string {
+  return `${first} ${last}`.trim() || "Contact";
+}
+
+async function findContactIdByPhone(phoneE164: string): Promise<number | null> {
+  const e164 = whatsappToE164(phoneE164);
+  const digits = whatsappDigits(e164);
+  if (!digits) return null;
+  const [rows] = await getPool().query<RowDataPacket[]>(
+    `SELECT id, phone FROM contacts WHERE deleted_at IS NULL AND phone IS NOT NULL`,
+  );
+  for (const r of rows) {
+    const p = whatsappDigits(String(r.phone));
+    if (!p) continue;
+    if (p === digits || p.slice(-10) === digits.slice(-10)) return Number(r.id);
+  }
+  return null;
+}
+
+async function findOrCreateOpenUnknownContact(opts: {
+  phoneE164: string;
+  waId: string;
+  displayName?: string | null;
+}): Promise<number> {
+  const waId = whatsappDigits(opts.waId);
+  const phone = whatsappToE164(opts.phoneE164) || null;
+  const [existing] = await getPool().query<RowDataPacket[]>(
+    `SELECT id FROM conversation_unknown_contacts
+     WHERE status = 'open'
+       AND (
+         (wa_id IS NOT NULL AND wa_id = ?)
+         OR (phone_e164 IS NOT NULL AND phone_e164 = ?)
+       )
+     ORDER BY id DESC LIMIT 1`,
+    [waId || null, phone],
+  );
+  if (existing[0]) return Number(existing[0].id);
+  const [ins] = await getPool().execute<ResultSetHeader>(
+    `INSERT INTO conversation_unknown_contacts
+      (phone_e164, wa_id, display_name, status)
+     VALUES (?,?,?, 'open')`,
+    [phone, waId || null, opts.displayName?.trim()?.slice(0, 200) || null],
+  );
+  return Number(ins.insertId);
+}
+
+async function getOrCreateCrmContactChannelConversation(opts: {
+  contactId: number;
+  channel: ConversationChannel;
+  assignedAdminId?: number | null;
+}): Promise<number> {
+  const [rows] = await getPool().query<RowDataPacket[]>(
+    `SELECT id, status FROM conversations
+     WHERE contact_id = ? AND channel = ? AND unknown_contact_id IS NULL
+     ORDER BY id DESC LIMIT 1`,
+    [opts.contactId, opts.channel],
+  );
+  if (rows[0]) {
+    const id = Number(rows[0].id);
+    if (rows[0].status === "closed" || rows[0].status === "archived") {
+      await getPool().execute(`UPDATE conversations SET status = 'open', updated_at = NOW() WHERE id = ?`, [id]);
+    }
+    return id;
+  }
+  const assignee = opts.assignedAdminId ?? (await resolveWhatsappAssigneeAdminId());
+  const [ins] = await getPool().execute<ResultSetHeader>(
+    `INSERT INTO conversations
+      (channel, contact_id, assigned_admin_id, status)
+     VALUES (?,?,?, 'open')`,
+    [opts.channel, opts.contactId, assignee],
+  );
+  return Number(ins.insertId);
+}
+
+async function getOrCreateUnknownChannelConversation(opts: {
+  unknownContactId: number;
+  channel: ConversationChannel;
+  assignedAdminId?: number | null;
+}): Promise<number> {
+  const [rows] = await getPool().query<RowDataPacket[]>(
+    `SELECT id, status FROM conversations
+     WHERE unknown_contact_id = ? AND channel = ? AND contact_id IS NULL
+     ORDER BY id DESC LIMIT 1`,
+    [opts.unknownContactId, opts.channel],
+  );
+  if (rows[0]) {
+    const id = Number(rows[0].id);
+    if (rows[0].status === "closed" || rows[0].status === "archived") {
+      await getPool().execute(`UPDATE conversations SET status = 'open', updated_at = NOW() WHERE id = ?`, [id]);
+    }
+    return id;
+  }
+  const assignee = opts.assignedAdminId ?? (await resolveWhatsappAssigneeAdminId());
+  const [ins] = await getPool().execute<ResultSetHeader>(
+    `INSERT INTO conversations
+      (channel, unknown_contact_id, assigned_admin_id, status)
+     VALUES (?,?,?, 'open')`,
+    [opts.channel, opts.unknownContactId, assignee],
+  );
+  return Number(ins.insertId);
+}
+
+async function loadAdminNameMap(ids: number[]): Promise<Map<number, string>> {
+  const map = new Map<number, string>();
+  const uniq = [...new Set(ids.filter((n) => n > 0))];
+  if (!uniq.length) return map;
+  const [rows] = await getPool().query<RowDataPacket[]>(
+    `SELECT id, first_name, last_name FROM admins WHERE id IN (${uniq.map(() => "?").join(",")})`,
+    uniq,
+  );
+  for (const r of rows) {
+    map.set(Number(r.id), `${r.first_name || ""} ${r.last_name || ""}`.trim());
+  }
+  return map;
+}
+
+async function crmContactHubSnapshot(contactId: number): Promise<ConversationHubItem | null> {
+  const [rows] = await getPool().query<RowDataPacket[]>(
+    `SELECT c.*,
+            (SELECT GROUP_CONCAT(DISTINCT conv.channel ORDER BY conv.channel)
+             FROM conversations conv WHERE conv.contact_id = c.id) AS channels_csv,
+            (SELECT conv.id FROM conversations conv
+             WHERE conv.contact_id = c.id AND conv.channel = 'whatsapp'
+             ORDER BY conv.id DESC LIMIT 1) AS wa_conv_id,
+            (SELECT conv.id FROM conversations conv
+             WHERE conv.contact_id = c.id
+             ORDER BY conv.last_message_at DESC, conv.id DESC LIMIT 1) AS primary_conv_id,
+            (SELECT conv.status FROM conversations conv
+             WHERE conv.contact_id = c.id
+             ORDER BY conv.last_message_at DESC, conv.id DESC LIMIT 1) AS conv_status,
+            (SELECT conv.assigned_admin_id FROM conversations conv
+             WHERE conv.contact_id = c.id
+             ORDER BY conv.last_message_at DESC, conv.id DESC LIMIT 1) AS conv_assigned,
+            (SELECT COALESCE(SUM(conv.unread_count),0) FROM conversations conv WHERE conv.contact_id = c.id) AS unread_sum,
+            (SELECT MAX(conv.last_message_at) FROM conversations conv WHERE conv.contact_id = c.id) AS last_at,
+            (SELECT conv.last_message_preview FROM conversations conv
+             WHERE conv.contact_id = c.id
+             ORDER BY conv.last_message_at DESC, conv.id DESC LIMIT 1) AS last_preview,
+            (SELECT m.direction FROM conversation_messages m
+             JOIN conversations conv ON conv.id = m.conversation_id
+             WHERE conv.contact_id = c.id AND conv.unknown_contact_id IS NULL
+             ORDER BY m.created_at DESC, m.id DESC LIMIT 1) AS last_direction
+     FROM contacts c
+     WHERE c.id = ? AND c.deleted_at IS NULL LIMIT 1`,
+    [contactId],
+  );
+  const r = rows[0];
+  if (!r) return null;
+  const channelsRaw = r.channels_csv ? String(r.channels_csv).split(",") : [];
+  const channels = (channelsRaw.length ? channelsRaw : ["whatsapp"]) as ConversationChannel[];
+  const assignedId = r.conv_assigned != null ? Number(r.conv_assigned) : r.assigned_admin_id != null ? Number(r.assigned_admin_id) : null;
+  const nameMap = await loadAdminNameMap(assignedId ? [assignedId] : []);
+  return {
+    kind: "contact",
+    contactId: Number(r.id),
+    crmContactId: Number(r.id),
+    unknownContactId: null,
+    displayName: contactDisplayName(String(r.first_name), String(r.last_name)),
+    phone: r.phone ? String(r.phone) : null,
+    email: r.email ? String(r.email) : null,
+    lastMessageAt: r.last_at ? new Date(r.last_at).toISOString() : null,
+    lastMessagePreview: r.last_preview ? String(r.last_preview) : null,
+    lastMessageDirection: r.last_direction ? (String(r.last_direction) as ConversationMessage["direction"]) : null,
+    unreadCount: Number(r.unread_sum || 0),
+    status: (r.conv_status as ConversationStatus) || "open",
+    assignedAdminId: assignedId,
+    assignedAdminName: assignedId ? nameMap.get(assignedId) || null : null,
+    channels,
+    primaryConversationId: r.primary_conv_id != null ? Number(r.primary_conv_id) : r.wa_conv_id != null ? Number(r.wa_conv_id) : null,
+  };
+}
+
+async function unknownContactSnapshot(unknownId: number): Promise<ConversationHubItem | null> {
+  const [rows] = await getPool().query<RowDataPacket[]>(
+    `SELECT u.*,
+            (SELECT GROUP_CONCAT(DISTINCT conv.channel ORDER BY conv.channel)
+             FROM conversations conv WHERE conv.unknown_contact_id = u.id) AS channels_csv,
+            (SELECT conv.id FROM conversations conv
+             WHERE conv.unknown_contact_id = u.id
+             ORDER BY conv.last_message_at DESC, conv.id DESC LIMIT 1) AS primary_conv_id,
+            (SELECT conv.status FROM conversations conv
+             WHERE conv.unknown_contact_id = u.id
+             ORDER BY conv.last_message_at DESC, conv.id DESC LIMIT 1) AS conv_status,
+            (SELECT conv.assigned_admin_id FROM conversations conv
+             WHERE conv.unknown_contact_id = u.id
+             ORDER BY conv.last_message_at DESC, conv.id DESC LIMIT 1) AS conv_assigned,
+            (SELECT COALESCE(SUM(conv.unread_count),0) FROM conversations conv WHERE conv.unknown_contact_id = u.id) AS unread_sum,
+            (SELECT m.direction FROM conversation_messages m
+             JOIN conversations conv ON conv.id = m.conversation_id
+             WHERE conv.unknown_contact_id = u.id
+             ORDER BY m.created_at DESC, m.id DESC LIMIT 1) AS last_direction
+     FROM conversation_unknown_contacts u
+     WHERE u.id = ? LIMIT 1`,
+    [unknownId],
+  );
+  const r = rows[0];
+  if (!r) return null;
+  const channelsRaw = r.channels_csv ? String(r.channels_csv).split(",") : [];
+  const channels = (channelsRaw.length ? channelsRaw : ["whatsapp"]) as ConversationChannel[];
+  const assignedId = r.conv_assigned != null ? Number(r.conv_assigned) : null;
+  const nameMap = await loadAdminNameMap(assignedId ? [assignedId] : []);
+  const display =
+    String(r.display_name || "").trim()
+    || (r.phone_e164 ? String(r.phone_e164) : null)
+    || (r.wa_id ? `+${r.wa_id}` : "Unknown");
+  return {
+    kind: "unknown",
+    contactId: Number(r.id),
+    crmContactId: r.linked_contact_id != null ? Number(r.linked_contact_id) : null,
+    unknownContactId: Number(r.id),
+    displayName: display,
+    phone: r.phone_e164 ? String(r.phone_e164) : r.wa_id ? whatsappToE164(String(r.wa_id)) : null,
+    email: r.email ? String(r.email) : null,
+    lastMessageAt: r.last_message_at ? new Date(r.last_message_at).toISOString() : null,
+    lastMessagePreview: r.last_message_preview ? String(r.last_message_preview) : null,
+    lastMessageDirection: r.last_direction ? (String(r.last_direction) as ConversationMessage["direction"]) : null,
+    unreadCount: Number(r.unread_sum ?? r.unread_count ?? 0),
+    status: (r.conv_status as ConversationStatus) || "open",
+    assignedAdminId: assignedId,
+    assignedAdminName: assignedId ? nameMap.get(assignedId) || null : null,
+    channels,
+    primaryConversationId: r.primary_conv_id != null ? Number(r.primary_conv_id) : null,
+  };
+}
+
+async function publishConversationRealtime(
+  adminId: number,
+  event: "inbound" | "inbound_unknown" | "message" | "message_status" | "assign" | "status",
+  payload: Record<string, unknown>,
+): Promise<void> {
+  if (!process.env.ABLY_API_KEY?.trim() || process.env.VITEST === "true") return;
+  try {
+    const Ably = (await import("ably")).default;
+    const rest = new Ably.Rest({ key: process.env.ABLY_API_KEY.trim() });
+    await rest.channels.get(`admin:${adminId}:conversations`).publish(event, payload);
+  } catch (e) {
+    console.error("[ably] conversations publish", event, e);
+  }
+}
+
+async function mintAdminAblyTokenRequest(admin: AdminUser): Promise<Record<string, unknown>> {
+  const key = process.env.ABLY_API_KEY?.trim();
+  if (!key) throw new Error("ABLY_API_KEY is not configured");
+  const mayWa = await adminMayUseWhatsapp(admin);
+  const capability: Record<string, string[]> = {
+    [`admin:${admin.id}:notifications`]: ["subscribe"],
+  };
+  if (mayWa) {
+    capability[`admin:${admin.id}:conversations`] = ["subscribe", "presence"];
+  }
+  if (process.env.VITEST === "true") {
+    return { keyName: "vitest", mac: "vitest", capability: JSON.stringify(capability), clientId: `admin-${admin.id}`, ttl: 3600 };
+  }
+  const Ably = (await import("ably")).default;
+  const rest = new Ably.Rest({ key });
+  const tokenRequest = await rest.auth.createTokenRequest({
+    clientId: `admin-${admin.id}`,
+    capability: capability as unknown as string,
+    ttl: 60 * 60 * 1000,
+  });
+  return tokenRequest as unknown as Record<string, unknown>;
+}
+
+async function createInboundNotification(opts: {
+  adminId: number;
+  kind: string;
+  title: string;
+  body?: string;
+  href?: string;
+  entityType?: string;
+  entityId?: string;
+}): Promise<void> {
+  await getPool().execute(
+    `INSERT INTO admin_notifications
+      (admin_id, kind, title, body, href, entity_type, entity_id)
+     VALUES (?,?,?,?,?,?,?)`,
+    [
+      opts.adminId,
+      opts.kind,
+      opts.title.slice(0, 255),
+      opts.body || null,
+      opts.href || null,
+      opts.entityType || null,
+      opts.entityId || null,
+    ],
+  );
+}
+
+async function requireConversationsAccess(
+  req: AuthedRequest,
+  res: Response,
+  next: NextFunction,
+): Promise<void> {
+  if (!req.admin) {
+    res.status(401).json({ error: "Unauthorized" });
+    return;
+  }
+  if (!(await adminMayUseWhatsapp(req.admin))) {
+    res.status(403).json({ error: "conversations_locked" });
+    return;
+  }
+  next();
+}
+
+async function lastWhatsappInboundAt(conversationId: number): Promise<Date | null> {
+  const [rows] = await getPool().query<RowDataPacket[]>(
+    `SELECT created_at FROM conversation_messages
+     WHERE conversation_id = ? AND channel = 'whatsapp' AND direction = 'inbound'
+     ORDER BY created_at DESC LIMIT 1`,
+    [conversationId],
+  );
+  if (!rows[0]?.created_at) return null;
+  return new Date(rows[0].created_at);
+}
+
+function mapConversationMessageRow(r: RowDataPacket, adminNames: Map<number, string>): ConversationMessage {
+  return {
+    id: Number(r.id),
+    conversationId: Number(r.conversation_id),
+    direction: r.direction as ConversationMessage["direction"],
+    channel: r.channel as ConversationChannel,
+    body: r.body != null ? String(r.body) : null,
+    mediaUrl: r.media_url ? String(r.media_url) : null,
+    mediaContentType: r.media_content_type ? String(r.media_content_type) : null,
+    mediaFilename: r.media_filename ? String(r.media_filename) : null,
+    fromAddress: r.from_address ? String(r.from_address) : null,
+    toAddress: r.to_address ? String(r.to_address) : null,
+    sentByAdminId: r.sent_by_admin_id != null ? Number(r.sent_by_admin_id) : null,
+    sentByAdminName:
+      r.sent_by_admin_id != null ? adminNames.get(Number(r.sent_by_admin_id)) || null : null,
+    providerMessageId: r.provider_message_id ? String(r.provider_message_id) : null,
+    providerStatus: r.provider_status ? String(r.provider_status) : null,
+    templateName: r.template_name ? String(r.template_name) : null,
+    errorMessage: r.error_message ? String(r.error_message) : null,
+    metadataJson: parseJson<Record<string, unknown> | null>(r.metadata_json, null),
+    createdAt: new Date(r.created_at).toISOString(),
+  };
+}
+
+function mapConversationTemplateRow(r: RowDataPacket): ConversationTemplate {
+  return {
+    id: Number(r.id),
+    name: String(r.name),
+    channel: r.channel as ConversationChannel,
+    kind: r.kind as "session" | "hsm",
+    subject: r.subject ? String(r.subject) : null,
+    body: String(r.body),
+    hsmName: r.hsm_name ? String(r.hsm_name) : null,
+    hsmLanguage: r.hsm_language ? String(r.hsm_language) : null,
+    isActive: Boolean(r.is_active),
+    sortOrder: Number(r.sort_order || 0),
+  };
+}
+
+async function touchConversationPreview(
+  conversationId: number,
+  preview: string,
+  incrementUnread: boolean,
+): Promise<void> {
+  if (incrementUnread) {
+    await getPool().execute(
+      `UPDATE conversations
+       SET last_message_at = NOW(), last_message_preview = ?, unread_count = unread_count + 1, updated_at = NOW()
+       WHERE id = ?`,
+      [preview.slice(0, 500), conversationId],
+    );
+  } else {
+    await getPool().execute(
+      `UPDATE conversations
+       SET last_message_at = NOW(), last_message_preview = ?, updated_at = NOW()
+       WHERE id = ?`,
+      [preview.slice(0, 500), conversationId],
+    );
+  }
+}
+
+/**
+ * Full message history for a hub entity (CRM contact or unknown sender), oldest first.
+ * markRead clears unread counts — same as opening the chat in the admin hub.
+ */
+async function loadConversationTimeline(
+  kind: ConversationHubKind,
+  entityId: number,
+  opts: { markRead: boolean; limit?: number },
+): Promise<ConversationTimelineResponse | null> {
+  const hub =
+    kind === "contact"
+      ? await crmContactHubSnapshot(entityId)
+      : await unknownContactSnapshot(entityId);
+  if (!hub) return null;
+
+  const convFilter =
+    kind === "contact"
+      ? `conv.contact_id = ? AND conv.unknown_contact_id IS NULL`
+      : `conv.unknown_contact_id = ? AND conv.contact_id IS NULL`;
+  const [convRows] = await getPool().query<RowDataPacket[]>(
+    `SELECT id FROM conversations conv WHERE ${convFilter}`,
+    [entityId],
+  );
+  const convIds = convRows.map((r) => Number(r.id));
+  if (!convIds.length) return { kind, contact: hub, messages: [] };
+  const placeholders = convIds.map(() => "?").join(",");
+  // Newest N, returned oldest-first; no limit = whole history (admin hub).
+  const limit = opts.limit && opts.limit > 0 ? Math.floor(opts.limit) : null;
+  const [msgRows] = limit
+    ? await getPool().query<RowDataPacket[]>(
+        `SELECT * FROM (
+           SELECT m.* FROM conversation_messages m
+           WHERE m.conversation_id IN (${placeholders})
+           ORDER BY m.created_at DESC, m.id DESC LIMIT ?
+         ) recent ORDER BY recent.created_at ASC, recent.id ASC`,
+        [...convIds, limit],
+      )
+    : await getPool().query<RowDataPacket[]>(
+        `SELECT m.* FROM conversation_messages m
+         WHERE m.conversation_id IN (${placeholders})
+         ORDER BY m.created_at ASC, m.id ASC`,
+        convIds,
+      );
+  const adminIds = msgRows
+    .map((m) => (m.sent_by_admin_id != null ? Number(m.sent_by_admin_id) : 0))
+    .filter((n) => n > 0);
+  const adminNames = await loadAdminNameMap(adminIds);
+  const messages = msgRows.map((m) => mapConversationMessageRow(m, adminNames));
+
+  if (!opts.markRead) return { kind, contact: hub, messages };
+  await getPool().execute(
+    `UPDATE conversations SET unread_count = 0, updated_at = NOW() WHERE id IN (${placeholders})`,
+    convIds,
+  );
+  if (kind === "unknown") {
+    await getPool().execute(
+      `UPDATE conversation_unknown_contacts SET unread_count = 0, updated_at = NOW() WHERE id = ?`,
+      [entityId],
+    );
+  }
+  return { kind, contact: { ...hub, unreadCount: 0 }, messages };
+}
+
+/** Hub list (CRM contacts + open unknown senders), shared by the admin route and MCP. */
+async function listConversationHubItems(opts: {
+  page?: number;
+  limit?: number;
+  q?: string;
+}): Promise<ConversationsListResponse> {
+    const page = Math.max(1, Number(opts.page) || 1);
+    const limit = Math.min(100, Math.max(1, Number(opts.limit) || 30));
+    const offset = (page - 1) * limit;
+    const q = str(opts.q).trim().toLowerCase();
+
+    const [contactRows] = await getPool().query<RowDataPacket[]>(
+      `SELECT c.id FROM contacts c
+       INNER JOIN conversations conv ON conv.contact_id = c.id
+       WHERE c.deleted_at IS NULL
+       GROUP BY c.id
+       HAVING MAX(conv.last_message_at) IS NOT NULL
+       ORDER BY MAX(conv.last_message_at) DESC`,
+    );
+    const [unknownRows] = await getPool().query<RowDataPacket[]>(
+      `SELECT u.id FROM conversation_unknown_contacts u
+       WHERE u.status = 'open'
+       ORDER BY COALESCE(u.last_message_at, u.updated_at) DESC`,
+    );
+
+    type HubRef = { kind: ConversationHubKind; id: number; sortAt: number };
+    const refs: HubRef[] = [];
+    for (const r of contactRows) {
+      const snap = await crmContactHubSnapshot(Number(r.id));
+      if (!snap) continue;
+      if (q) {
+        const hay = `${snap.displayName} ${snap.phone || ""} ${snap.email || ""}`.toLowerCase();
+        if (!hay.includes(q)) continue;
+      }
+      refs.push({
+        kind: "contact",
+        id: Number(r.id),
+        sortAt: snap.lastMessageAt ? new Date(snap.lastMessageAt).getTime() : 0,
+      });
+    }
+    for (const r of unknownRows) {
+      const snap = await unknownContactSnapshot(Number(r.id));
+      if (!snap) continue;
+      if (q) {
+        const hay = `${snap.displayName} ${snap.phone || ""}`.toLowerCase();
+        if (!hay.includes(q)) continue;
+      }
+      refs.push({
+        kind: "unknown",
+        id: Number(r.id),
+        sortAt: snap.lastMessageAt ? new Date(snap.lastMessageAt).getTime() : 0,
+      });
+    }
+    refs.sort((a, b) => b.sortAt - a.sortAt);
+    const total = refs.length;
+    const slice = refs.slice(offset, offset + limit);
+    const contacts: ConversationHubItem[] = [];
+    for (const ref of slice) {
+      const item =
+        ref.kind === "contact"
+          ? await crmContactHubSnapshot(ref.id)
+          : await unknownContactSnapshot(ref.id);
+      if (item) contacts.push(item);
+    }
+    return {
+      contacts,
+      pagination: {
+        page,
+        limit,
+        total,
+        totalPages: Math.max(1, Math.ceil(total / limit)),
+      },
+    };
+}
+
+async function deliverHubConversationMessage(opts: {
+  admin: AdminUser;
+  kind: ConversationHubKind;
+  entityId: number;
+  channel: ConversationChannel;
+  body?: string;
+  templateName?: string;
+  templateLanguage?: string;
+  templateComponents?: unknown[];
+  mediaUrl?: string;
+  mediaContentType?: string;
+  mediaFilename?: string;
+  mediaType?: "image" | "document" | "audio" | "video";
+}): Promise<ConversationSendResponse & { warning?: string | null; sessionWindowOpen?: boolean }> {
+  const bodyText = str(opts.body).trim();
+  let conversationId = 0;
+  let phone: string | null = null;
+  let contactId: number | undefined;
+  let unknownContactId: number | undefined;
+
+  if (opts.kind === "contact") {
+    const [crow] = await getPool().query<RowDataPacket[]>(
+      `SELECT id, phone FROM contacts WHERE id = ? AND deleted_at IS NULL LIMIT 1`,
+      [opts.entityId],
+    );
+    if (!crow[0]) throw new Error("contact_not_found");
+    contactId = Number(crow[0].id);
+    phone = crow[0].phone ? String(crow[0].phone) : null;
+    conversationId = await getOrCreateCrmContactChannelConversation({
+      contactId,
+      channel: opts.channel,
+      assignedAdminId: opts.admin.id,
+    });
+  } else {
+    const [urow] = await getPool().query<RowDataPacket[]>(
+      `SELECT id, phone_e164, wa_id, status FROM conversation_unknown_contacts WHERE id = ? LIMIT 1`,
+      [opts.entityId],
+    );
+    if (!urow[0] || urow[0].status === "dismissed") throw new Error("unknown_not_found");
+    unknownContactId = Number(urow[0].id);
+    phone =
+      urow[0].phone_e164
+        ? String(urow[0].phone_e164)
+        : urow[0].wa_id
+          ? whatsappToE164(String(urow[0].wa_id))
+          : null;
+    conversationId = await getOrCreateUnknownChannelConversation({
+      unknownContactId,
+      channel: opts.channel,
+      assignedAdminId: opts.admin.id,
+    });
+  }
+
+  await getPool().execute(
+    `UPDATE conversations SET status = 'open', assigned_admin_id = COALESCE(assigned_admin_id, ?), updated_at = NOW() WHERE id = ?`,
+    [opts.admin.id, conversationId],
+  );
+
+  let warning: string | null = null;
+  let sessionWindowOpen = true;
+  let providerMessageId: string | null = null;
+  let providerStatus: string | null = null;
+  let sendError: string | null = null;
+  let templateNameStored: string | null = null;
+  const direction = opts.channel === "internal" ? "internal" : "outbound";
+
+  if (opts.channel === "whatsapp") {
+    if (!phone) {
+      return {
+        ok: false,
+        conversationId,
+        messageId: 0,
+        providerStatus: null,
+        error: "No phone number on record",
+        contactId,
+        unknownContactId,
+        warning: null,
+        sessionWindowOpen: false,
+      };
+    }
+    const lastInbound = await lastWhatsappInboundAt(conversationId);
+    sessionWindowOpen = withinWhatsappSessionWindow(lastInbound);
+    const usingTemplate = !!str(opts.templateName).trim();
+    if (!usingTemplate && !sessionWindowOpen) {
+      warning =
+        "Outside the 24-hour WhatsApp session window — use an approved template (HSM) or wait for the contact to message again.";
+    }
+    if (opts.mediaUrl?.trim() && opts.mediaType) {
+      // Media is free-form like text: WhatsApp drops it outside the 24h window (only templates allowed).
+      if (!sessionWindowOpen) {
+        return {
+          ok: false,
+          conversationId,
+          messageId: 0,
+          providerStatus: null,
+          error: "session_window_closed",
+          contactId,
+          unknownContactId,
+          warning,
+          sessionWindowOpen,
+        };
+      }
+      const sent = await sendWhatsapp360Media({
+        to: phone,
+        type: opts.mediaType,
+        link: opts.mediaUrl,
+        caption: bodyText || undefined,
+        filename: opts.mediaFilename,
+      });
+      providerMessageId = sent.providerMessageId;
+      providerStatus = sent.providerStatus;
+      sendError = sent.error;
+    } else if (usingTemplate) {
+      const tplName = str(opts.templateName).trim();
+      const lang = str(opts.templateLanguage).trim() || "en_US";
+      templateNameStored = tplName;
+      const sent = await sendWhatsapp360Template({
+        to: phone,
+        name: tplName,
+        language: lang,
+        components: opts.templateComponents,
+      });
+      providerMessageId = sent.providerMessageId;
+      providerStatus = sent.providerStatus;
+      sendError = sent.error;
+    } else if (bodyText) {
+      if (!whatsappBodyWithinLimit(bodyText)) {
+        return {
+          ok: false,
+          conversationId,
+          messageId: 0,
+          providerStatus: null,
+          error: "Message exceeds WhatsApp length limit",
+          contactId,
+          unknownContactId,
+          warning,
+          sessionWindowOpen,
+        };
+      }
+      if (!sessionWindowOpen) {
+        return {
+          ok: false,
+          conversationId,
+          messageId: 0,
+          providerStatus: null,
+          error: "session_window_closed",
+          contactId,
+          unknownContactId,
+          warning,
+          sessionWindowOpen,
+        };
+      }
+      const sent = await sendWhatsapp360Text(phone, bodyText);
+      providerMessageId = sent.providerMessageId;
+      providerStatus = sent.providerStatus;
+      sendError = sent.error;
+    } else {
+      return {
+        ok: false,
+        conversationId,
+        messageId: 0,
+        providerStatus: null,
+        error: "Provide body, template, or media",
+        contactId,
+        unknownContactId,
+        warning,
+        sessionWindowOpen,
+      };
+    }
+  }
+
+  const preview =
+    bodyText
+    || (opts.templateName ? `[template: ${opts.templateName}]` : "")
+    || (opts.mediaUrl ? `[${opts.mediaType || "media"}]` : "")
+    || "[message]";
+
+  const [ins] = await getPool().execute<ResultSetHeader>(
+    `INSERT INTO conversation_messages
+      (conversation_id, direction, channel, body, media_url, media_content_type, media_filename,
+       from_address, to_address, provider_message_id, provider_status, template_name,
+       sent_by_admin_id, error_message)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+    [
+      conversationId,
+      direction,
+      opts.channel,
+      bodyText || null,
+      opts.mediaUrl || null,
+      opts.mediaContentType || null,
+      opts.mediaFilename || null,
+      opts.channel === "internal" ? `admin:${opts.admin.id}` : whatsappBusinessE164(),
+      opts.channel === "internal" ? null : phone,
+      providerMessageId,
+      providerStatus,
+      templateNameStored,
+      opts.admin.id,
+      sendError,
+    ],
+  );
+  const messageId = Number(ins.insertId);
+  await touchConversationPreview(conversationId, preview, false);
+  // Replying means the thread was read — clear unread so counts don't pile up behind replies.
+  if (direction === "outbound") {
+    await getPool().execute(`UPDATE conversations SET unread_count = 0 WHERE id = ?`, [conversationId]);
+  }
+
+  if (opts.kind === "unknown" && unknownContactId) {
+    await getPool().execute(
+      `UPDATE conversation_unknown_contacts
+       SET last_message_at = NOW(), last_message_preview = ?, updated_at = NOW()${direction === "outbound" ? ", unread_count = 0" : ""}
+       WHERE id = ?`,
+      [preview.slice(0, 500), unknownContactId],
+    );
+  }
+
+  const assigneeId = await resolveWhatsappAssigneeAdminId();
+  if (assigneeId) {
+    await publishConversationRealtime(assigneeId, "message", {
+      kind: opts.kind,
+      entityId: opts.entityId,
+      conversationId,
+      messageId,
+      direction,
+      channel: opts.channel,
+    });
+  }
+
+  const ok = opts.channel === "internal" ? true : !sendError;
+  return {
+    ok,
+    conversationId,
+    messageId,
+    providerStatus,
+    error: sendError,
+    contactId,
+    unknownContactId,
+    warning,
+    sessionWindowOpen,
+  };
+}
+
 function buildApp(): Express {
   const app = express();
   app.set("trust proxy", 1);
@@ -1669,8 +3162,8 @@ function buildApp(): Express {
     }),
   );
   app.use(cookieParser());
-  app.use(express.json({ limit: "1mb" }));
-  app.use(express.urlencoded({ extended: true }));
+  app.use(express.json({ limit: "16mb" }));
+  app.use(express.urlencoded({ extended: true, limit: "16mb" }));
 
   app.use((req: Request, res: Response, next: NextFunction) => {
     const start = Date.now();
@@ -1802,7 +3295,7 @@ function buildApp(): Express {
           userAgent: req.get("user-agent") || undefined,
         });
       }
-      const user = mapAdminRow(rows[0]);
+      const user = await enrichAdminUserCapabilities(mapAdminRow(rows[0]));
       return res.json({ user });
     } catch (err) {
       console.error("[auth] verify-otp", err);
@@ -1811,7 +3304,8 @@ function buildApp(): Express {
   });
 
   app.get("/api/auth/admin/me", requireAdmin, async (req: AuthedRequest, res) => {
-    return res.json({ user: req.admin });
+    const user = await enrichAdminUserCapabilities(req.admin!);
+    return res.json({ user });
   });
 
   app.post("/api/auth/logout", async (req, res) => {
@@ -2703,15 +4197,37 @@ ${emailButton(`${siteOrigin()}/admin/tasks?open=${opts.publicId}`, "Open task")}
       const fields: string[] = []; const vals: unknown[] = [];
       if (req.body?.title != null) { fields.push("title = ?"); vals.push(str(req.body.title).slice(0, 255)); }
       if (req.body?.description !== undefined) { fields.push("description = ?"); vals.push(str(req.body.description) || null); }
-      if (req.body?.startsAt) { fields.push("starts_at = ?"); vals.push(new Date(String(req.body.startsAt))); }
-      if (req.body?.endsAt !== undefined) { fields.push("ends_at = ?"); vals.push(req.body.endsAt ? new Date(String(req.body.endsAt)) : null); }
+      if (req.body?.startsAt) {
+        const startsAt = new Date(String(req.body.startsAt));
+        if (Number.isNaN(startsAt.getTime())) {
+          return res.status(400).json({ error: "Invalid startsAt (use ISO-8601)." });
+        }
+        fields.push("starts_at = ?");
+        vals.push(startsAt);
+      }
+      if (req.body?.endsAt !== undefined) {
+        if (req.body.endsAt) {
+          const endsAt = new Date(String(req.body.endsAt));
+          if (Number.isNaN(endsAt.getTime())) {
+            return res.status(400).json({ error: "Invalid endsAt (use ISO-8601)." });
+          }
+          fields.push("ends_at = ?");
+          vals.push(endsAt);
+        } else {
+          fields.push("ends_at = ?");
+          vals.push(null);
+        }
+      }
       if (req.body?.rrule !== undefined) { fields.push("rrule = ?"); vals.push(str(req.body.rrule) || null); }
       if (req.body?.eventType) { fields.push("event_type = ?"); vals.push(str(req.body.eventType)); }
+      if (req.body?.allDay !== undefined) { fields.push("all_day = ?"); vals.push(req.body.allDay ? 1 : 0); }
       if (!fields.length) return res.json({ ok: true });
       vals.push(req.params.publicId);
-      await getPool().execute(
-        `UPDATE crm_calendar_events SET ${fields.join(", ")} WHERE public_id = ? AND deleted_at IS NULL`, vals as (string | number | Date | null)[],
+      const [upd] = await getPool().execute<ResultSetHeader>(
+        `UPDATE crm_calendar_events SET ${fields.join(", ")} WHERE public_id = ? AND deleted_at IS NULL`,
+        vals as (string | number | Date | null)[],
       );
+      if (!upd.affectedRows) return res.status(404).json({ error: "Event not found." });
       return res.json({ ok: true });
     } catch (err) {
       console.error("[crm] calendar patch", err);
@@ -3072,14 +4588,952 @@ ${emailButton(`${siteOrigin()}/admin/tasks?open=${opts.publicId}`, "Open task")}
         oauth: true,
         note: "Each admin connects via /admin/mcp-consent + Claude/Cursor OAuth",
       },
+      whatsapp: {
+        configured: whatsapp360dialogEnabled(),
+        businessE164: whatsapp360dialogEnabled() ? whatsappBusinessE164() : null,
+      },
+      ably: { configured: !!process.env.ABLY_API_KEY?.trim() },
       mailFrom: mailFrom(),
     });
+  });
+
+  // ---- Contacts + Conversations + WhatsApp webhook ----
+  app.get("/api/webhooks/360dialog/whatsapp", async (req, res) => {
+    const mode = str(req.query["hub.mode"]);
+    const token = str(req.query["hub.verify_token"]);
+    const challenge = str(req.query["hub.challenge"]);
+    const expected = whatsapp360dialogVerifyToken();
+    if (mode === "subscribe" && expected && token === expected && challenge) {
+      return res.status(200).send(challenge);
+    }
+    return res.status(403).json({ error: "Forbidden" });
+  });
+
+  app.post("/api/webhooks/360dialog/whatsapp", async (req, res) => {
+    if (!whatsapp360dialogEnabled()) return res.status(503).json({ error: "WhatsApp not configured" });
+    if (!whatsappWebhookTokenValid(req.headers["x-verify-token"])) {
+      return res.status(401).json({ error: "Unauthorized" });
+    }
+    try {
+      const parsed = parseWhatsapp360WebhookPayload(req.body);
+      const assigneeId = await resolveWhatsappAssigneeAdminId();
+
+      for (const st of parsed.statuses) {
+        const mapped = mapWhatsapp360ProviderStatus(st.status);
+        if (mapped === "failed" || st.errors) {
+          console.warn("[whatsapp360] delivery status", {
+            providerMessageId: st.providerMessageId,
+            status: mapped,
+            errors: st.errors,
+          });
+        }
+        const [result] = await getPool().execute<ResultSetHeader>(
+          `UPDATE conversation_messages
+           SET provider_status = ?, error_message = COALESCE(?, error_message)
+           WHERE channel = 'whatsapp' AND provider_message_id = ?`,
+          [mapped, st.errors, st.providerMessageId],
+        );
+        if (result.affectedRows > 0 && assigneeId) {
+          await publishConversationRealtime(assigneeId, "message_status", {
+            providerMessageId: st.providerMessageId,
+            status: mapped,
+          });
+        }
+      }
+
+      for (const msg of parsed.messages) {
+        const preview = msg.textBody.slice(0, 500) || `[${msg.type}]`;
+        let mediaUrl: string | null = null;
+        let mediaContentType: string | null = msg.mimeType || null;
+        let mediaFilename: string | null = null;
+        if (msg.mediaId) {
+          const blob = await downloadWhatsapp360MediaToBlob(msg.mediaId);
+          if (blob) {
+            mediaUrl = blob.url;
+            mediaContentType = blob.contentType;
+            mediaFilename = blob.filename;
+          }
+        }
+
+        const contactId = await findContactIdByPhone(msg.fromE164);
+        if (contactId) {
+          const conversationId = await getOrCreateCrmContactChannelConversation({
+            contactId,
+            channel: "whatsapp",
+          });
+          try {
+            const [ins] = await getPool().execute<ResultSetHeader>(
+              `INSERT INTO conversation_messages
+                (conversation_id, direction, channel, body, media_url, media_content_type, media_filename,
+                 from_address, to_address, provider_message_id, provider_status, metadata_json)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+              [
+                conversationId,
+                "inbound",
+                "whatsapp",
+                msg.textBody || null,
+                mediaUrl,
+                mediaContentType,
+                mediaFilename,
+                msg.fromE164,
+                whatsappBusinessE164(),
+                msg.providerMessageId,
+                "delivered",
+                JSON.stringify({ waType: msg.type, profileName: msg.profileName }),
+              ],
+            );
+            await touchConversationPreview(conversationId, preview, true);
+            if (assigneeId) {
+              await publishConversationRealtime(assigneeId, "inbound", {
+                contactId,
+                conversationId,
+                messageId: Number(ins.insertId),
+                preview,
+              });
+              const snap = await crmContactHubSnapshot(contactId);
+              await createInboundNotification({
+                adminId: assigneeId,
+                kind: "wa_inbound",
+                title: snap?.displayName ? `WhatsApp: ${snap.displayName}` : "WhatsApp message",
+                body: preview,
+                href: `/admin/conversations?kind=contact&id=${contactId}`,
+                entityType: "contact",
+                entityId: String(contactId),
+              });
+            }
+          } catch (e) {
+            if (!isMysqlDuplicateEntry(e)) throw e;
+          }
+          continue;
+        }
+
+        const unknownId = await findOrCreateOpenUnknownContact({
+          phoneE164: msg.fromE164,
+          waId: msg.fromWaId,
+          displayName: msg.profileName,
+        });
+        const conversationId = await getOrCreateUnknownChannelConversation({
+          unknownContactId: unknownId,
+          channel: "whatsapp",
+        });
+        try {
+          const [ins] = await getPool().execute<ResultSetHeader>(
+            `INSERT INTO conversation_messages
+              (conversation_id, direction, channel, body, media_url, media_content_type, media_filename,
+               from_address, to_address, provider_message_id, provider_status, metadata_json)
+             VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+            [
+              conversationId,
+              "inbound",
+              "whatsapp",
+              msg.textBody || null,
+              mediaUrl,
+              mediaContentType,
+              mediaFilename,
+              msg.fromE164,
+              whatsappBusinessE164(),
+              msg.providerMessageId,
+              "delivered",
+              JSON.stringify({ waType: msg.type, profileName: msg.profileName }),
+            ],
+          );
+          await touchConversationPreview(conversationId, preview, true);
+          await getPool().execute(
+            `UPDATE conversation_unknown_contacts
+             SET last_message_at = NOW(), last_message_preview = ?, unread_count = unread_count + 1, updated_at = NOW()
+             WHERE id = ?`,
+            [preview, unknownId],
+          );
+          if (assigneeId) {
+            await publishConversationRealtime(assigneeId, "inbound_unknown", {
+              unknownContactId: unknownId,
+              conversationId,
+              messageId: Number(ins.insertId),
+              preview,
+            });
+            await createInboundNotification({
+              adminId: assigneeId,
+              kind: "wa_inbound_unknown",
+              title: "WhatsApp from unknown number",
+              body: preview,
+              href: `/admin/conversations?kind=unknown&id=${unknownId}`,
+              entityType: "unknown_contact",
+              entityId: String(unknownId),
+            });
+          }
+        } catch (e) {
+          if (!isMysqlDuplicateEntry(e)) throw e;
+        }
+      }
+
+      return res.json({
+        ok: true,
+        messages: parsed.messages.length,
+        statuses: parsed.statuses.length,
+      });
+    } catch (err) {
+      console.error("[wa] webhook", err);
+      return res.status(500).json({ error: "Webhook processing failed" });
+    }
+  });
+
+  app.get("/api/admin/me/ably-token", requireAdmin, async (req: AuthedRequest, res) => {
+    try {
+      const tokenRequest = await mintAdminAblyTokenRequest(req.admin!);
+      return res.json({ tokenRequest });
+    } catch (err) {
+      console.error("[ably] token", err);
+      return res.status(503).json({ error: "Realtime not configured" });
+    }
+  });
+
+  app.get("/api/admin/conversations/access", requireAdmin, async (req: AuthedRequest, res) => {
+    const enabled = await adminMayUseWhatsapp(req.admin!);
+    const body: ConversationsAccessResponse = {
+      enabled,
+      whatsappEnabled: whatsapp360dialogEnabled(),
+      businessE164: whatsapp360dialogEnabled() ? whatsappBusinessE164() : null,
+    };
+    return res.json(body);
+  });
+
+  app.get(
+    "/api/admin/conversations/badge",
+    requireAdmin,
+    requireConversationsAccess,
+    async (_req, res) => {
+      try {
+        const [rows] = await getPool().query<RowDataPacket[]>(
+          `SELECT
+             (SELECT COALESCE(SUM(unread_count),0) FROM conversations WHERE status IN ('open','snoozed')) AS conv_unread,
+             (SELECT COALESCE(SUM(unread_count),0) FROM conversation_unknown_contacts WHERE status = 'open') AS unknown_unread`,
+        );
+        const count = Number(rows[0]?.conv_unread || 0) + Number(rows[0]?.unknown_unread || 0);
+        return res.json({ unread: count });
+      } catch (err) {
+        console.error("[conv] badge", err);
+        return res.status(500).json({ error: "Could not load badge" });
+      }
+    },
+  );
+
+  app.get(
+    "/api/admin/conversations",
+    requireAdmin,
+    requireConversationsAccess,
+    async (req, res) => {
+      try {
+        const body = await listConversationHubItems({
+          page: Number(req.query.page),
+          limit: Number(req.query.limit),
+          q: str(req.query.q),
+        });
+        return res.json(body);
+      } catch (err) {
+        console.error("[conv] list", err);
+        return res.status(500).json({ error: "Could not load conversations" });
+      }
+    },
+  );
+
+  app.get(
+    "/api/admin/conversations/contact/:kind/:id/timeline",
+    requireAdmin,
+    requireConversationsAccess,
+    async (req, res) => {
+      try {
+        const kind = str(req.params.kind) as ConversationHubKind;
+        const entityId = Number(req.params.id);
+        if (!entityId || (kind !== "contact" && kind !== "unknown")) {
+          return res.status(400).json({ error: "Invalid hub reference" });
+        }
+        const body = await loadConversationTimeline(kind, entityId, { markRead: true });
+        if (!body) return res.status(404).json({ error: "Not found" });
+        return res.json(body);
+      } catch (err) {
+        console.error("[conv] timeline", err);
+        return res.status(500).json({ error: "Could not load timeline" });
+      }
+    },
+  );
+
+  app.post(
+    "/api/admin/conversations/send",
+    requireAdmin,
+    requireConversationsAccess,
+    async (req: AuthedRequest, res) => {
+      try {
+        const kind = str(req.body?.kind) as ConversationHubKind;
+        const entityId = Number(req.body?.id ?? req.body?.contactId);
+        const channel = (str(req.body?.channel) || "whatsapp") as ConversationChannel;
+        if (!entityId || (kind !== "contact" && kind !== "unknown")) {
+          return res.status(400).json({ error: "Provide kind and id" });
+        }
+        if (channel !== "whatsapp" && channel !== "internal") {
+          return res.status(400).json({ error: "Invalid channel" });
+        }
+        const result = await deliverHubConversationMessage({
+          admin: req.admin!,
+          kind,
+          entityId,
+          channel,
+          body: str(req.body?.body),
+          templateName: str(req.body?.templateName) || undefined,
+          templateLanguage: str(req.body?.templateLanguage) || undefined,
+          templateComponents: Array.isArray(req.body?.templateComponents)
+            ? req.body.templateComponents
+            : undefined,
+          mediaUrl: str(req.body?.mediaUrl) || undefined,
+          mediaContentType: str(req.body?.mediaContentType) || undefined,
+          mediaFilename: str(req.body?.mediaFilename) || undefined,
+          mediaType: str(req.body?.mediaType) as "image" | "document" | "audio" | "video" | undefined,
+        });
+        return res.json(result);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "";
+        if (msg === "contact_not_found" || msg === "unknown_not_found") {
+          return res.status(404).json({ error: "Not found" });
+        }
+        console.error("[conv] send", err);
+        return res.status(500).json({ error: "Could not send message" });
+      }
+    },
+  );
+
+  app.post(
+    "/api/admin/conversations/start",
+    requireAdmin,
+    requireConversationsAccess,
+    async (req: AuthedRequest, res) => {
+      try {
+        const phoneRaw = str(req.body?.phone).trim();
+        const e164 = whatsappToE164(phoneRaw);
+        if (!e164) return res.status(400).json({ error: "Valid phone required" });
+
+        const existingContactId = await findContactIdByPhone(e164);
+        if (existingContactId) {
+          await getOrCreateCrmContactChannelConversation({
+            contactId: existingContactId,
+            channel: "whatsapp",
+            assignedAdminId: req.admin!.id,
+          });
+          const contact = await crmContactHubSnapshot(existingContactId);
+          return res.json({ kind: "contact" as const, contact });
+        }
+
+        const unknownId = await findOrCreateOpenUnknownContact({
+          phoneE164: e164,
+          waId: whatsappDigits(e164),
+          displayName: str(req.body?.displayName) || null,
+        });
+        await getOrCreateUnknownChannelConversation({
+          unknownContactId: unknownId,
+          channel: "whatsapp",
+          assignedAdminId: req.admin!.id,
+        });
+        const contact = await unknownContactSnapshot(unknownId);
+        return res.json({ kind: "unknown" as const, contact });
+      } catch (err) {
+        console.error("[conv] start", err);
+        return res.status(500).json({ error: "Could not start conversation" });
+      }
+    },
+  );
+
+  app.post(
+    "/api/admin/conversations/media/upload",
+    requireAdmin,
+    requireConversationsAccess,
+    upload.single("file"),
+    async (req: AuthedRequest, res) => {
+      try {
+        const file = req.file;
+        if (!file?.buffer?.length) return res.status(400).json({ error: "file required" });
+        const allowLocal = process.env.VITEST === "true";
+        if (!allowLocal && !process.env.BLOB_READ_WRITE_TOKEN?.trim()) {
+          return res.status(503).json({
+            error: "BLOB_READ_WRITE_TOKEN is not configured. Connect Vercel Blob before uploading.",
+          });
+        }
+        const safeName =
+          (file.originalname || "upload.bin").replace(/[^a-zA-Z0-9._-]+/g, "_").slice(0, 200) || "upload.bin";
+        let url: string;
+        let contentType = file.mimetype || "application/octet-stream";
+        if (allowLocal && !process.env.BLOB_READ_WRITE_TOKEN?.trim()) {
+          url = `https://local.test/wa/${Date.now()}-${safeName}`;
+        } else {
+          const { put } = await import("@vercel/blob");
+          const uploaded = await put(`wa/${Date.now()}-${safeName}`, file.buffer, {
+            access: "public",
+            contentType,
+            token: process.env.BLOB_READ_WRITE_TOKEN,
+          });
+          url = uploaded.url;
+          contentType = uploaded.contentType || contentType;
+        }
+        return res.json({ url, contentType, filename: safeName });
+      } catch (err) {
+        console.error("[conv] media upload", err);
+        return res.status(500).json({ error: "Could not upload media" });
+      }
+    },
+  );
+
+  app.get(
+    "/api/admin/conversation-templates",
+    requireAdmin,
+    requireConversationsAccess,
+    async (req, res) => {
+      try {
+        const activeOnly = str(req.query.active) === "1";
+        const [rows] = await getPool().query<RowDataPacket[]>(
+          `SELECT * FROM conversation_templates
+           ${activeOnly ? "WHERE is_active = 1" : ""}
+           ORDER BY sort_order ASC, id ASC`,
+        );
+        return res.json({ templates: rows.map(mapConversationTemplateRow) });
+      } catch (err) {
+        console.error("[conv] templates list", err);
+        return res.status(500).json({ error: "Could not load templates" });
+      }
+    },
+  );
+
+  app.get(
+    "/api/admin/conversation-templates/:id",
+    requireAdmin,
+    requireConversationsAccess,
+    async (req, res) => {
+      try {
+        const id = Number(req.params.id);
+        const [rows] = await getPool().query<RowDataPacket[]>(
+          `SELECT * FROM conversation_templates WHERE id = ? LIMIT 1`,
+          [id],
+        );
+        if (!rows[0]) return res.status(404).json({ error: "Not found" });
+        return res.json({ template: mapConversationTemplateRow(rows[0]) });
+      } catch (err) {
+        console.error("[conv] template get", err);
+        return res.status(500).json({ error: "Could not load template" });
+      }
+    },
+  );
+
+  app.post(
+    "/api/admin/conversation-templates",
+    requireAdmin,
+    requireConversationsAccess,
+    async (req: AuthedRequest, res) => {
+      try {
+        const name = str(req.body?.name).trim();
+        const body = str(req.body?.body).trim();
+        if (!name || !body) return res.status(400).json({ error: "name and body required" });
+        const channel = (str(req.body?.channel) || "whatsapp") as ConversationChannel;
+        const kind = (str(req.body?.kind) || "session") as "session" | "hsm";
+        const [ins] = await getPool().execute<ResultSetHeader>(
+          `INSERT INTO conversation_templates
+            (name, channel, kind, subject, body, hsm_name, hsm_language, variables_json, is_active, sort_order, created_by_admin_id)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+          [
+            name.slice(0, 150),
+            channel,
+            kind,
+            str(req.body?.subject).trim() || null,
+            body,
+            str(req.body?.hsmName).trim() || null,
+            str(req.body?.hsmLanguage).trim() || null,
+            req.body?.variables != null ? JSON.stringify(req.body.variables) : null,
+            req.body?.isActive === false ? 0 : 1,
+            Number(req.body?.sortOrder) || 0,
+            req.admin!.id,
+          ],
+        );
+        const [rows] = await getPool().query<RowDataPacket[]>(
+          `SELECT * FROM conversation_templates WHERE id = ?`,
+          [Number(ins.insertId)],
+        );
+        return res.status(201).json({ template: mapConversationTemplateRow(rows[0]) });
+      } catch (err) {
+        console.error("[conv] template create", err);
+        return res.status(500).json({ error: "Could not create template" });
+      }
+    },
+  );
+
+  app.put(
+    "/api/admin/conversation-templates/:id",
+    requireAdmin,
+    requireConversationsAccess,
+    async (req: AuthedRequest, res) => {
+      try {
+        const id = Number(req.params.id);
+        const [existing] = await getPool().query<RowDataPacket[]>(
+          `SELECT id FROM conversation_templates WHERE id = ?`,
+          [id],
+        );
+        if (!existing[0]) return res.status(404).json({ error: "Not found" });
+        await getPool().execute(
+          `UPDATE conversation_templates SET
+            name = COALESCE(?, name),
+            channel = COALESCE(?, channel),
+            kind = COALESCE(?, kind),
+            subject = ?,
+            body = COALESCE(?, body),
+            hsm_name = ?,
+            hsm_language = ?,
+            variables_json = ?,
+            is_active = COALESCE(?, is_active),
+            sort_order = COALESCE(?, sort_order),
+            updated_at = NOW()
+           WHERE id = ?`,
+          [
+            str(req.body?.name).trim() || null,
+            str(req.body?.channel).trim() || null,
+            str(req.body?.kind).trim() || null,
+            req.body?.subject !== undefined ? str(req.body.subject).trim() || null : null,
+            str(req.body?.body).trim() || null,
+            req.body?.hsmName !== undefined ? str(req.body.hsmName).trim() || null : null,
+            req.body?.hsmLanguage !== undefined ? str(req.body.hsmLanguage).trim() || null : null,
+            req.body?.variables !== undefined ? JSON.stringify(req.body.variables) : null,
+            req.body?.isActive === undefined ? null : req.body.isActive ? 1 : 0,
+            req.body?.sortOrder !== undefined ? Number(req.body.sortOrder) : null,
+            id,
+          ],
+        );
+        const [rows] = await getPool().query<RowDataPacket[]>(
+          `SELECT * FROM conversation_templates WHERE id = ?`,
+          [id],
+        );
+        return res.json({ template: mapConversationTemplateRow(rows[0]) });
+      } catch (err) {
+        console.error("[conv] template update", err);
+        return res.status(500).json({ error: "Could not update template" });
+      }
+    },
+  );
+
+  app.delete(
+    "/api/admin/conversation-templates/:id",
+    requireAdmin,
+    requireConversationsAccess,
+    async (req, res) => {
+      try {
+        const id = Number(req.params.id);
+        const [result] = await getPool().execute<ResultSetHeader>(
+          `DELETE FROM conversation_templates WHERE id = ?`,
+          [id],
+        );
+        if (!result.affectedRows) return res.status(404).json({ error: "Not found" });
+        return res.json({ ok: true });
+      } catch (err) {
+        console.error("[conv] template delete", err);
+        return res.status(500).json({ error: "Could not delete template" });
+      }
+    },
+  );
+
+  app.post(
+    "/api/admin/conversations/unknown/:id/link",
+    requireAdmin,
+    requireConversationsAccess,
+    async (req: AuthedRequest, res) => {
+      try {
+        const unknownId = Number(req.params.id);
+        const contactId = Number(req.body?.contactId);
+        if (!unknownId || !contactId) return res.status(400).json({ error: "contactId required" });
+
+        const [urows] = await getPool().query<RowDataPacket[]>(
+          `SELECT * FROM conversation_unknown_contacts WHERE id = ? LIMIT 1`,
+          [unknownId],
+        );
+        if (!urows[0] || urows[0].status === "dismissed") {
+          return res.status(404).json({ error: "Unknown contact not found" });
+        }
+        const [crows] = await getPool().query<RowDataPacket[]>(
+          `SELECT id FROM contacts WHERE id = ? AND deleted_at IS NULL LIMIT 1`,
+          [contactId],
+        );
+        if (!crows[0]) return res.status(404).json({ error: "Contact not found" });
+
+        const targetConvId = await getOrCreateCrmContactChannelConversation({
+          contactId,
+          channel: "whatsapp",
+        });
+        const [unkConvs] = await getPool().query<RowDataPacket[]>(
+          `SELECT id FROM conversations WHERE unknown_contact_id = ?`,
+          [unknownId],
+        );
+        for (const c of unkConvs) {
+          await getPool().execute(
+            `UPDATE conversation_messages SET conversation_id = ? WHERE conversation_id = ?`,
+            [targetConvId, Number(c.id)],
+          );
+          await getPool().execute(`DELETE FROM conversations WHERE id = ?`, [Number(c.id)]);
+        }
+
+        await getPool().execute(
+          `UPDATE conversation_unknown_contacts
+           SET status = 'linked', linked_contact_id = ?, updated_at = NOW()
+           WHERE id = ?`,
+          [contactId, unknownId],
+        );
+
+        const assigneeId = await resolveWhatsappAssigneeAdminId();
+        if (assigneeId) {
+          await publishConversationRealtime(assigneeId, "status", {
+            kind: "unknown",
+            unknownContactId: unknownId,
+            linkedContactId: contactId,
+          });
+        }
+        const contact = await crmContactHubSnapshot(contactId);
+        return res.json({ ok: true, contact });
+      } catch (err) {
+        console.error("[conv] unknown link", err);
+        return res.status(500).json({ error: "Could not link unknown contact" });
+      }
+    },
+  );
+
+  app.post(
+    "/api/admin/conversations/unknown/:id/dismiss",
+    requireAdmin,
+    requireConversationsAccess,
+    async (req: AuthedRequest, res) => {
+      try {
+        const unknownId = Number(req.params.id);
+        const [result] = await getPool().execute<ResultSetHeader>(
+          `UPDATE conversation_unknown_contacts SET status = 'dismissed', updated_at = NOW() WHERE id = ? AND status = 'open'`,
+          [unknownId],
+        );
+        if (!result.affectedRows) return res.status(404).json({ error: "Not found" });
+        await getPool().execute(
+          `UPDATE conversations SET status = 'archived', updated_at = NOW() WHERE unknown_contact_id = ?`,
+          [unknownId],
+        );
+        const assigneeId = await resolveWhatsappAssigneeAdminId();
+        if (assigneeId) {
+          await publishConversationRealtime(assigneeId, "status", {
+            kind: "unknown",
+            unknownContactId: unknownId,
+            dismissed: true,
+          });
+        }
+        return res.json({ ok: true });
+      } catch (err) {
+        console.error("[conv] unknown dismiss", err);
+        return res.status(500).json({ error: "Could not dismiss unknown contact" });
+      }
+    },
+  );
+
+  app.patch(
+    "/api/admin/conversations/hub/:kind/:id",
+    requireAdmin,
+    requireConversationsAccess,
+    async (req: AuthedRequest, res) => {
+      try {
+        const kind = str(req.params.kind) as ConversationHubKind;
+        const entityId = Number(req.params.id);
+        if (!entityId || (kind !== "contact" && kind !== "unknown")) {
+          return res.status(400).json({ error: "Invalid hub reference" });
+        }
+        const statusRaw = str(req.body?.status).trim();
+        const assignRaw = req.body?.assignedAdminId;
+        const allowedStatus = new Set(["open", "snoozed", "closed", "archived"]);
+        const status = allowedStatus.has(statusRaw) ? statusRaw : null;
+        const assignedAdminId =
+          assignRaw === null || assignRaw === ""
+            ? null
+            : Number.isFinite(Number(assignRaw))
+              ? Number(assignRaw)
+              : undefined;
+
+        const convFilter =
+          kind === "contact"
+            ? `contact_id = ? AND unknown_contact_id IS NULL`
+            : `unknown_contact_id = ? AND contact_id IS NULL`;
+
+        const sets: string[] = [];
+        const params: Array<string | number | null> = [];
+        if (status) {
+          sets.push("status = ?");
+          params.push(status);
+        }
+        if (assignedAdminId !== undefined) {
+          sets.push("assigned_admin_id = ?");
+          params.push(assignedAdminId);
+        }
+        if (!sets.length) return res.status(400).json({ error: "Nothing to update" });
+        sets.push("updated_at = NOW()");
+        params.push(entityId);
+        await getPool().execute(
+          `UPDATE conversations SET ${sets.join(", ")} WHERE ${convFilter}`,
+          params,
+        );
+
+        const assigneeId = await resolveWhatsappAssigneeAdminId();
+        if (assigneeId) {
+          await publishConversationRealtime(assigneeId, status ? "status" : "assign", {
+            kind,
+            entityId,
+            status: status || undefined,
+            assignedAdminId: assignedAdminId ?? undefined,
+          });
+        }
+
+        const contact =
+          kind === "contact"
+            ? await crmContactHubSnapshot(entityId)
+            : await unknownContactSnapshot(entityId);
+        return res.json({ contact });
+      } catch (err) {
+        console.error("[conv] hub patch", err);
+        return res.status(500).json({ error: "Could not update conversation" });
+      }
+    },
+  );
+
+  async function contactDuplicateExists(
+    phone: string | null,
+    email: string | null,
+    excludeId?: number,
+  ): Promise<boolean> {
+    const clauses: string[] = ["deleted_at IS NULL"];
+    const params: unknown[] = [];
+    if (excludeId) {
+      clauses.push("id <> ?");
+      params.push(excludeId);
+    }
+    const or: string[] = [];
+    if (phone?.trim()) {
+      or.push("(phone IS NOT NULL AND REPLACE(REPLACE(REPLACE(phone,'+',''),'-',''),' ','') LIKE ?)");
+      params.push(`%${whatsappDigits(phone).slice(-10)}%`);
+    }
+    if (email?.trim()) {
+      or.push("(email IS NOT NULL AND LOWER(email) = ?)");
+      params.push(email.trim().toLowerCase());
+    }
+    if (!or.length) return false;
+    clauses.push(`(${or.join(" OR ")})`);
+    const [rows] = await getPool().query<RowDataPacket[]>(
+      `SELECT id FROM contacts WHERE ${clauses.join(" AND ")} LIMIT 1`,
+      params,
+    );
+    return !!rows[0];
+  }
+
+  app.get("/api/admin/contacts", requireAdmin, async (req, res) => {
+    try {
+      const page = Math.max(1, Number(req.query.page) || 1);
+      const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 30));
+      const offset = (page - 1) * limit;
+      const q = str(req.query.q).trim();
+      const where: string[] = ["deleted_at IS NULL"];
+      const params: unknown[] = [];
+      if (q) {
+        where.push("(first_name LIKE ? OR last_name LIKE ? OR email LIKE ? OR phone LIKE ? OR company LIKE ?)");
+        const like = `%${q}%`;
+        params.push(like, like, like, like, like);
+      }
+      const whereSql = where.join(" AND ");
+      const [countRows] = await getPool().query<RowDataPacket[]>(
+        `SELECT COUNT(*) AS n FROM contacts WHERE ${whereSql}`,
+        params,
+      );
+      const total = Number(countRows[0]?.n || 0);
+      const [rows] = await getPool().query<RowDataPacket[]>(
+        `SELECT * FROM contacts WHERE ${whereSql} ORDER BY updated_at DESC, id DESC LIMIT ? OFFSET ?`,
+        [...params, limit, offset],
+      );
+      const body: CrmContactsListResponse = {
+        contacts: rows.map(mapCrmContactRow),
+        pagination: { page, limit, total, totalPages: Math.max(1, Math.ceil(total / limit)) },
+      };
+      return res.json(body);
+    } catch (err) {
+      console.error("[contacts] list", err);
+      return res.status(500).json({ error: "Could not load contacts" });
+    }
+  });
+
+  app.post("/api/admin/contacts", requireAdmin, async (req: AuthedRequest, res) => {
+    try {
+      const payload = req.body as CrmContactWritePayload;
+      const firstName = str(payload.firstName).trim();
+      const lastName = str(payload.lastName).trim();
+      if (!firstName || !lastName) return res.status(400).json({ error: "First and last name required" });
+      const phone = payload.phone != null ? whatsappToE164(str(payload.phone)) || null : null;
+      const email = payload.email != null ? str(payload.email).trim().toLowerCase() || null : null;
+      if (!payload.confirmDuplicate) {
+        const dup = await contactDuplicateExists(phone, email);
+        if (dup) return res.status(409).json({ error: "duplicate_contact", message: "A contact with this phone or email already exists." });
+      }
+      const publicId = newPublicId();
+      const [ins] = await getPool().execute<ResultSetHeader>(
+        `INSERT INTO contacts
+          (public_id, first_name, last_name, email, phone, company, preferred_language, admin_notes,
+           assigned_admin_id, created_by_admin_id)
+         VALUES (?,?,?,?,?,?,?,?,?,?)`,
+        [
+          publicId,
+          firstName.slice(0, 100),
+          lastName.slice(0, 100),
+          email,
+          phone,
+          payload.company != null ? str(payload.company).trim().slice(0, 255) || null : null,
+          payload.preferredLanguage === "es" ? "es" : "en",
+          payload.adminNotes != null ? str(payload.adminNotes) : null,
+          numOrNull(payload.assignedAdminId),
+          req.admin!.id,
+        ],
+      );
+      const [rows] = await getPool().query<RowDataPacket[]>(`SELECT * FROM contacts WHERE id = ?`, [
+        Number(ins.insertId),
+      ]);
+      return res.status(201).json({ contact: mapCrmContactRow(rows[0]) });
+    } catch (err) {
+      console.error("[contacts] create", err);
+      return res.status(500).json({ error: "Could not create contact" });
+    }
+  });
+
+  app.get("/api/admin/contacts/:id", requireAdmin, async (req, res) => {
+    try {
+      const id = Number(req.params.id);
+      const [rows] = await getPool().query<RowDataPacket[]>(
+        `SELECT * FROM contacts WHERE id = ? AND deleted_at IS NULL LIMIT 1`,
+        [id],
+      );
+      if (!rows[0]) return res.status(404).json({ error: "Not found" });
+      return res.json({ contact: mapCrmContactRow(rows[0]) });
+    } catch (err) {
+      console.error("[contacts] get", err);
+      return res.status(500).json({ error: "Could not load contact" });
+    }
+  });
+
+  app.put("/api/admin/contacts/:id", requireAdmin, async (req: AuthedRequest, res) => {
+    try {
+      const id = Number(req.params.id);
+      const payload = req.body as Partial<CrmContactWritePayload>;
+      const [existing] = await getPool().query<RowDataPacket[]>(
+        `SELECT id FROM contacts WHERE id = ? AND deleted_at IS NULL`,
+        [id],
+      );
+      if (!existing[0]) return res.status(404).json({ error: "Not found" });
+      const phone =
+        payload.phone !== undefined
+          ? payload.phone != null
+            ? whatsappToE164(str(payload.phone)) || null
+            : null
+          : undefined;
+      const email =
+        payload.email !== undefined
+          ? payload.email != null
+            ? str(payload.email).trim().toLowerCase() || null
+            : null
+          : undefined;
+      if (!payload.confirmDuplicate) {
+        const dup = await contactDuplicateExists(
+          phone !== undefined ? phone : null,
+          email !== undefined ? email : null,
+          id,
+        );
+        if (dup) return res.status(409).json({ error: "duplicate_contact", message: "A contact with this phone or email already exists." });
+      }
+      await getPool().execute(
+        `UPDATE contacts SET
+          first_name = COALESCE(?, first_name),
+          last_name = COALESCE(?, last_name),
+          email = COALESCE(?, email),
+          phone = COALESCE(?, phone),
+          company = COALESCE(?, company),
+          preferred_language = COALESCE(?, preferred_language),
+          admin_notes = COALESCE(?, admin_notes),
+          assigned_admin_id = COALESCE(?, assigned_admin_id),
+          updated_at = NOW()
+         WHERE id = ? AND deleted_at IS NULL`,
+        [
+          payload.firstName != null ? str(payload.firstName).trim().slice(0, 100) : null,
+          payload.lastName != null ? str(payload.lastName).trim().slice(0, 100) : null,
+          email !== undefined ? email : null,
+          phone !== undefined ? phone : null,
+          payload.company !== undefined ? str(payload.company).trim().slice(0, 255) || null : null,
+          payload.preferredLanguage != null ? payload.preferredLanguage : null,
+          payload.adminNotes !== undefined ? str(payload.adminNotes) : null,
+          payload.assignedAdminId !== undefined ? numOrNull(payload.assignedAdminId) : null,
+          id,
+        ],
+      );
+      const [rows] = await getPool().query<RowDataPacket[]>(`SELECT * FROM contacts WHERE id = ?`, [id]);
+      return res.json({ contact: mapCrmContactRow(rows[0]) });
+    } catch (err) {
+      console.error("[contacts] update", err);
+      return res.status(500).json({ error: "Could not update contact" });
+    }
+  });
+
+  app.delete("/api/admin/contacts/:id", requireAdmin, async (req, res) => {
+    try {
+      const id = Number(req.params.id);
+      const [result] = await getPool().execute<ResultSetHeader>(
+        `UPDATE contacts SET deleted_at = NOW(), updated_at = NOW() WHERE id = ? AND deleted_at IS NULL`,
+        [id],
+      );
+      if (!result.affectedRows) return res.status(404).json({ error: "Not found" });
+      return res.json({ ok: true });
+    } catch (err) {
+      console.error("[contacts] delete", err);
+      return res.status(500).json({ error: "Could not delete contact" });
+    }
   });
 
   type McpToolDef = { name: string; description: string; inputSchema: Record<string, unknown>; readOnly: boolean };
   type DocLinkTarget = { entityType: string; entityId: string; linkRole: string };
 
   const MCP_DOC_MAX_BYTES = 12 * 1024 * 1024;
+
+  /** OFG parity — Claude strips unknown tool args; write tools must declare these. */
+  const MCP_CONFIRM_PROPERTIES: Record<string, Record<string, unknown>> = {
+    confirm: {
+      type: "boolean",
+      description:
+        "Set true only after the user approves the dry-run preview. Writes require confirm=true AND confirm_phrase=CONFIRM.",
+    },
+    confirm_phrase: {
+      type: "string",
+      description: 'Required with confirm=true. Must be exactly the string CONFIRM.',
+    },
+  };
+
+  function withMcpWriteConfirm(tool: McpToolDef): McpToolDef {
+    if (tool.readOnly) return tool;
+    const props =
+      tool.inputSchema.properties &&
+      typeof tool.inputSchema.properties === "object" &&
+      !Array.isArray(tool.inputSchema.properties)
+        ? { ...(tool.inputSchema.properties as Record<string, unknown>) }
+        : {};
+    const already =
+      props.confirm != null && props.confirm_phrase != null;
+    const mergedProps = already
+      ? props
+      : { ...props, ...MCP_CONFIRM_PROPERTIES };
+    const description =
+      /confirm_phrase|confirm=true/i.test(tool.description)
+        ? tool.description
+        : `${tool.description} ALWAYS dry-run first (omit confirm or confirm=false); show the preview to the user; then re-call with confirm=true and confirm_phrase=CONFIRM to execute.`;
+    return {
+      ...tool,
+      description,
+      inputSchema: {
+        ...tool.inputSchema,
+        type: "object",
+        properties: mergedProps,
+      },
+    };
+  }
 
   function sanitizeMcpArgsForLog(args: Record<string, unknown>): Record<string, unknown> {
     const out: Record<string, unknown> = { ...args };
@@ -3310,7 +5764,7 @@ ${emailButton(`${siteOrigin()}/admin/tasks?open=${opts.publicId}`, "Open task")}
     { name: "calendar_list", description: "List calendar events in a range", readOnly: true, inputSchema: { type: "object", properties: { from: { type: "string" }, to: { type: "string" } } } },
     { name: "calendar_get", description: "Get calendar event by publicId (includes linked documents)", readOnly: true, inputSchema: { type: "object", required: ["publicId"], properties: { publicId: { type: "string" } } } },
     { name: "calendar_create", description: "Create a calendar event", readOnly: false, inputSchema: { type: "object", required: ["title", "startsAt"], properties: { title: { type: "string" }, description: { type: "string" }, startsAt: { type: "string" }, endsAt: { type: "string" }, eventType: { type: "string" }, allDay: { type: "boolean" }, rrule: { type: "string" }, taskPublicId: { type: "string" }, taskKey: { type: "string" }, attendeeAdminIds: { type: "array", items: { type: "number" } } } } },
-    { name: "calendar_update", description: "Update a calendar event", readOnly: false, inputSchema: { type: "object", required: ["publicId"], properties: { publicId: { type: "string" }, title: { type: "string" }, description: { type: "string" }, startsAt: { type: "string" }, endsAt: { type: "string" }, eventType: { type: "string" }, rrule: { type: "string" } } } },
+    { name: "calendar_update", description: "Update a calendar event", readOnly: false, inputSchema: { type: "object", required: ["publicId"], properties: { publicId: { type: "string" }, title: { type: "string" }, description: { type: "string" }, startsAt: { type: "string", description: "ISO-8601 datetime" }, endsAt: { type: "string", description: "ISO-8601 datetime or empty to clear" }, eventType: { type: "string" }, allDay: { type: "boolean" }, rrule: { type: "string" } } } },
     { name: "calendar_delete", description: "Soft-delete a calendar event", readOnly: false, inputSchema: { type: "object", required: ["publicId"], properties: { publicId: { type: "string" } } } },
     { name: "documents_list", description: "List CRM document library entries", readOnly: true, inputSchema: { type: "object", properties: { limit: { type: "number" }, q: { type: "string" }, folder: { type: "string" }, linkedEntityType: { type: "string" }, linkedEntityId: { type: "string" } } } },
     { name: "documents_get", description: "Get a document by publicId (includes links)", readOnly: true, inputSchema: { type: "object", required: ["publicId"], properties: { publicId: { type: "string" } } } },
@@ -3414,7 +5868,175 @@ ${emailButton(`${siteOrigin()}/admin/tasks?open=${opts.publicId}`, "Open task")}
         },
       },
     },
-  ];
+    {
+      name: "contacts_list",
+      description: "List CRM address-book contacts (not pipeline). Optional q search.",
+      readOnly: true,
+      inputSchema: {
+        type: "object",
+        properties: {
+          q: { type: "string" },
+          page: { type: "number" },
+          limit: { type: "number" },
+        },
+      },
+    },
+    {
+      name: "contacts_get",
+      description: "Get one CRM contact by numeric id",
+      readOnly: true,
+      inputSchema: {
+        type: "object",
+        required: ["id"],
+        properties: { id: { type: "number" } },
+      },
+    },
+    {
+      name: "contacts_create",
+      description:
+        "Create a CRM address-book contact. Dry-run first; confirm=true + confirm_phrase=CONFIRM to execute. Set confirmDuplicate=true if phone/email already exists.",
+      readOnly: false,
+      inputSchema: {
+        type: "object",
+        required: ["firstName", "lastName"],
+        properties: {
+          firstName: { type: "string" },
+          lastName: { type: "string" },
+          email: { type: "string" },
+          phone: { type: "string" },
+          company: { type: "string" },
+          preferredLanguage: { type: "string" },
+          adminNotes: { type: "string" },
+          confirmDuplicate: { type: "boolean" },
+        },
+      },
+    },
+    {
+      name: "contacts_update",
+      description: "Update a CRM contact by id. Dry-run first; confirm to execute.",
+      readOnly: false,
+      inputSchema: {
+        type: "object",
+        required: ["id"],
+        properties: {
+          id: { type: "number" },
+          firstName: { type: "string" },
+          lastName: { type: "string" },
+          email: { type: "string" },
+          phone: { type: "string" },
+          company: { type: "string" },
+          preferredLanguage: { type: "string" },
+          adminNotes: { type: "string" },
+          confirmDuplicate: { type: "boolean" },
+        },
+      },
+    },
+    {
+      name: "conversations_list",
+      description:
+        "List Conversations hub rows (CRM contacts + unknown WhatsApp senders). WhatsApp assignee only.",
+      readOnly: true,
+      inputSchema: {
+        type: "object",
+        properties: {
+          q: { type: "string" },
+          view: { type: "string" },
+          page: { type: "number" },
+          limit: { type: "number" },
+        },
+      },
+    },
+    {
+      name: "list_whatsapp",
+      description: "Alias of conversations_list focused on WhatsApp hub activity.",
+      readOnly: true,
+      inputSchema: {
+        type: "object",
+        properties: {
+          q: { type: "string" },
+          page: { type: "number" },
+          limit: { type: "number" },
+        },
+      },
+    },
+    {
+      name: "conversations_timeline",
+      description:
+        "Open one Conversations hub chat and read its messages (oldest first): direction (inbound = customer, outbound = us), body, type, status, time. Use kind + id from conversations_list (unknown senders: kind=unknown, id=unknownContactId). Marks the chat read like opening it in the admin hub (markRead=false to peek). WhatsApp assignee only.",
+      readOnly: true,
+      inputSchema: {
+        type: "object",
+        required: ["kind", "id"],
+        properties: {
+          kind: { type: "string", description: "contact | unknown" },
+          id: { type: "number" },
+          limit: { type: "number", description: "Newest N messages (default 50, max 200)" },
+          markRead: { type: "boolean", description: "Default true" },
+        },
+      },
+    },
+    {
+      name: "send_whatsapp",
+      description:
+        'Send WhatsApp via 360dialog to a hub target. Assignee only. ALWAYS dry-run first; execute with confirm=true + confirm_phrase=CONFIRM. Provide kind ("contact"|"unknown") + id, plus body and/or templateName (+ templateLanguage) and/or mediaUrl+mediaType. Outside 24h session window free-text fails — use an HSM template.',
+      readOnly: false,
+      inputSchema: {
+        type: "object",
+        required: ["kind", "id"],
+        properties: {
+          kind: { type: "string", description: 'contact | unknown' },
+          id: { type: "number" },
+          body: { type: "string" },
+          templateName: { type: "string" },
+          templateLanguage: { type: "string" },
+          mediaUrl: { type: "string" },
+          mediaType: { type: "string", description: "image | document | audio | video" },
+          mediaContentType: { type: "string" },
+          mediaFilename: { type: "string" },
+        },
+      },
+    },
+    {
+      name: "send_wa",
+      description: "Alias of send_whatsapp (same args + confirm).",
+      readOnly: false,
+      inputSchema: {
+        type: "object",
+        required: ["kind", "id"],
+        properties: {
+          kind: { type: "string" },
+          id: { type: "number" },
+          body: { type: "string" },
+          templateName: { type: "string" },
+          templateLanguage: { type: "string" },
+          mediaUrl: { type: "string" },
+          mediaType: { type: "string" },
+          mediaContentType: { type: "string" },
+          mediaFilename: { type: "string" },
+        },
+      },
+    },
+    {
+      name: "send_contact_whatsapp",
+      description:
+        "Send WhatsApp to a CRM contact by contactId (or phone to resolve). Dry-run first; confirm to send. Assignee only.",
+      readOnly: false,
+      inputSchema: {
+        type: "object",
+        properties: {
+          contactId: { type: "number" },
+          phone: { type: "string" },
+          body: { type: "string" },
+          templateName: { type: "string" },
+          templateLanguage: { type: "string" },
+          mediaUrl: { type: "string" },
+          mediaType: { type: "string" },
+          mediaContentType: { type: "string" },
+          mediaFilename: { type: "string" },
+        },
+      },
+    },
+  ].map(withMcpWriteConfirm);
 
   async function executeMcpTool(
     admin: AdminUser, name: string, args: Record<string, unknown>, confirm: boolean,
@@ -3468,6 +6090,28 @@ ${emailButton(`${siteOrigin()}/admin/tasks?open=${opts.publicId}`, "Open task")}
               wouldSend: !!replyTo && !!toEmail && !!str(args.subject).trim() && !!str(args.body).trim(),
             },
             message: 'Pass confirm=true and confirm_phrase="CONFIRM" to execute.',
+          },
+        };
+      }
+      if (
+        name === "send_whatsapp"
+        || name === "send_wa"
+        || name === "send_contact_whatsapp"
+      ) {
+        const may = await adminMayUseWhatsapp(admin);
+        return {
+          ok: true as const,
+          dryRun: true,
+          result: {
+            preview: {
+              ...sanitizeMcpArgsForLog(args),
+              whatsappEnabled: may,
+              businessE164: whatsappBusinessE164(),
+              wouldSend: may,
+            },
+            message: may
+              ? 'Pass confirm=true and confirm_phrase="CONFIRM" to execute.'
+              : "WhatsApp locked for this admin (assignee only).",
           },
         };
       }
@@ -4039,10 +6683,30 @@ ${emailButton(`${siteOrigin()}/admin/tasks?open=${opts.publicId}`, "Open task")}
       const fields: string[] = []; const vals: unknown[] = [];
       if (args.title != null) { fields.push("title = ?"); vals.push(str(args.title).slice(0, 255)); }
       if (args.description !== undefined) { fields.push("description = ?"); vals.push(str(args.description) || null); }
-      if (args.startsAt) { fields.push("starts_at = ?"); vals.push(new Date(String(args.startsAt))); }
-      if (args.endsAt !== undefined) { fields.push("ends_at = ?"); vals.push(args.endsAt ? new Date(String(args.endsAt)) : null); }
+      if (args.startsAt) {
+        const startsAt = new Date(String(args.startsAt));
+        if (Number.isNaN(startsAt.getTime())) {
+          return { ok: false as const, error: "invalid startsAt (use ISO-8601)" };
+        }
+        fields.push("starts_at = ?");
+        vals.push(startsAt);
+      }
+      if (args.endsAt !== undefined) {
+        if (args.endsAt) {
+          const endsAt = new Date(String(args.endsAt));
+          if (Number.isNaN(endsAt.getTime())) {
+            return { ok: false as const, error: "invalid endsAt (use ISO-8601)" };
+          }
+          fields.push("ends_at = ?");
+          vals.push(endsAt);
+        } else {
+          fields.push("ends_at = ?");
+          vals.push(null);
+        }
+      }
       if (args.rrule !== undefined) { fields.push("rrule = ?"); vals.push(str(args.rrule) || null); }
       if (args.eventType) { fields.push("event_type = ?"); vals.push(str(args.eventType)); }
+      if (args.allDay !== undefined) { fields.push("all_day = ?"); vals.push(args.allDay ? 1 : 0); }
       if (!fields.length) return { ok: true as const, result: { ok: true, publicId } };
       vals.push(publicId);
       const [upd] = await getPool().execute<ResultSetHeader>(
@@ -4379,6 +7043,269 @@ ${emailButton(`${siteOrigin()}/admin/login`, "Open admin login")}`,
         return { ok: false as const, error: "email send failed (check RESEND_API_KEY / domain)" };
       }
     }
+    if (name === "contacts_list") {
+      const page = Math.max(1, Number(args.page) || 1);
+      const limit = Math.min(100, Math.max(1, Number(args.limit) || 30));
+      const offset = (page - 1) * limit;
+      const q = str(args.q).trim();
+      const where: string[] = ["deleted_at IS NULL"];
+      const params: Array<string | number> = [];
+      if (q) {
+        where.push(
+          "(first_name LIKE ? OR last_name LIKE ? OR email LIKE ? OR phone LIKE ? OR company LIKE ?)",
+        );
+        const like = `%${q}%`;
+        params.push(like, like, like, like, like);
+      }
+      const whereSql = where.join(" AND ");
+      const [countRows] = await getPool().query<RowDataPacket[]>(
+        `SELECT COUNT(*) AS n FROM contacts WHERE ${whereSql}`,
+        params,
+      );
+      const total = Number(countRows[0]?.n || 0);
+      const [rows] = await getPool().query<RowDataPacket[]>(
+        `SELECT * FROM contacts WHERE ${whereSql} ORDER BY updated_at DESC, id DESC LIMIT ? OFFSET ?`,
+        [...params, limit, offset],
+      );
+      return {
+        ok: true as const,
+        result: {
+          contacts: rows.map(mapCrmContactRow),
+          pagination: {
+            page,
+            limit,
+            total,
+            totalPages: Math.max(1, Math.ceil(total / limit)),
+          },
+        },
+      };
+    }
+    if (name === "contacts_get") {
+      const id = Number(args.id);
+      if (!Number.isFinite(id) || id <= 0) return { ok: false as const, error: "id required" };
+      const [rows] = await getPool().query<RowDataPacket[]>(
+        `SELECT * FROM contacts WHERE id = ? AND deleted_at IS NULL LIMIT 1`,
+        [id],
+      );
+      if (!rows[0]) return { ok: false as const, error: "Not found" };
+      return { ok: true as const, result: { contact: mapCrmContactRow(rows[0]) } };
+    }
+    if (name === "contacts_create") {
+      const firstName = str(args.firstName).trim();
+      const lastName = str(args.lastName).trim();
+      if (!firstName || !lastName) {
+        return { ok: false as const, error: "firstName and lastName required" };
+      }
+      const phone = args.phone != null ? whatsappToE164(str(args.phone)) || null : null;
+      const email = args.email != null ? str(args.email).trim().toLowerCase() || null : null;
+      if (!args.confirmDuplicate) {
+        const or: string[] = [];
+        const params: string[] = [];
+        if (phone) {
+          or.push("(phone IS NOT NULL AND phone = ?)");
+          params.push(phone);
+        }
+        if (email) {
+          or.push("(email IS NOT NULL AND LOWER(email) = ?)");
+          params.push(email);
+        }
+        if (or.length) {
+          const [dups] = await getPool().query<RowDataPacket[]>(
+            `SELECT id FROM contacts WHERE deleted_at IS NULL AND (${or.join(" OR ")}) LIMIT 1`,
+            params,
+          );
+          if (dups[0]) {
+            return {
+              ok: false as const,
+              error: "duplicate_contact — pass confirmDuplicate=true to create anyway",
+            };
+          }
+        }
+      }
+      const [ins] = await getPool().execute<ResultSetHeader>(
+        `INSERT INTO contacts
+          (public_id, first_name, last_name, email, phone, company, preferred_language, admin_notes, created_by_admin_id)
+         VALUES (?,?,?,?,?,?,?,?,?)`,
+        [
+          newPublicId(),
+          firstName.slice(0, 100),
+          lastName.slice(0, 100),
+          email,
+          phone,
+          args.company != null ? str(args.company).trim().slice(0, 255) || null : null,
+          str(args.preferredLanguage) === "es" ? "es" : "en",
+          args.adminNotes != null ? str(args.adminNotes) : null,
+          admin.id,
+        ],
+      );
+      const [rows] = await getPool().query<RowDataPacket[]>(
+        `SELECT * FROM contacts WHERE id = ?`,
+        [Number(ins.insertId)],
+      );
+      return { ok: true as const, result: { contact: mapCrmContactRow(rows[0]) } };
+    }
+    if (name === "contacts_update") {
+      const id = Number(args.id);
+      if (!Number.isFinite(id) || id <= 0) return { ok: false as const, error: "id required" };
+      const [existing] = await getPool().query<RowDataPacket[]>(
+        `SELECT id FROM contacts WHERE id = ? AND deleted_at IS NULL`,
+        [id],
+      );
+      if (!existing[0]) return { ok: false as const, error: "Not found" };
+      await getPool().execute(
+        `UPDATE contacts SET
+          first_name = COALESCE(?, first_name),
+          last_name = COALESCE(?, last_name),
+          email = COALESCE(?, email),
+          phone = COALESCE(?, phone),
+          company = COALESCE(?, company),
+          preferred_language = COALESCE(?, preferred_language),
+          admin_notes = COALESCE(?, admin_notes),
+          updated_at = NOW()
+         WHERE id = ?`,
+        [
+          args.firstName != null ? str(args.firstName).trim().slice(0, 100) : null,
+          args.lastName != null ? str(args.lastName).trim().slice(0, 100) : null,
+          args.email !== undefined
+            ? args.email != null
+              ? str(args.email).trim().toLowerCase() || null
+              : null
+            : null,
+          args.phone !== undefined
+            ? args.phone != null
+              ? whatsappToE164(str(args.phone)) || null
+              : null
+            : null,
+          args.company !== undefined ? str(args.company).trim().slice(0, 255) || null : null,
+          args.preferredLanguage != null ? str(args.preferredLanguage) : null,
+          args.adminNotes !== undefined ? str(args.adminNotes) : null,
+          id,
+        ],
+      );
+      const [rows] = await getPool().query<RowDataPacket[]>(
+        `SELECT * FROM contacts WHERE id = ?`,
+        [id],
+      );
+      return { ok: true as const, result: { contact: mapCrmContactRow(rows[0]) } };
+    }
+    if (name === "conversations_list" || name === "list_whatsapp") {
+      if (!(await adminMayUseWhatsapp(admin))) {
+        return { ok: false as const, error: "conversations_locked" };
+      }
+      try {
+        const list = await listConversationHubItems({
+          page: Number(args.page),
+          limit: Number(args.limit),
+          q: str(args.q),
+        });
+        return {
+          ok: true as const,
+          result: { ...list, page: list.pagination.page },
+        };
+      } catch (e) {
+        console.error("[mcp] conversations_list", e);
+        return { ok: false as const, error: "Could not list conversations" };
+      }
+    }
+    if (name === "conversations_timeline") {
+      if (!(await adminMayUseWhatsapp(admin))) {
+        return { ok: false as const, error: "conversations_locked" };
+      }
+      const kind = str(args.kind);
+      const entityId = Number(args.id);
+      if ((kind !== "contact" && kind !== "unknown") || !Number.isFinite(entityId) || entityId <= 0) {
+        return { ok: false as const, error: "kind (contact|unknown) + id required" };
+      }
+      const limit = Math.min(200, Math.max(1, Number(args.limit) || 50));
+      try {
+        const timeline = await loadConversationTimeline(kind, entityId, {
+          markRead: args.markRead !== false,
+          limit,
+        });
+        if (!timeline) return { ok: false as const, error: "Not found" };
+        return {
+          ok: true as const,
+          result: {
+            kind: timeline.kind,
+            contact: timeline.contact,
+            messages: timeline.messages.map((m) => ({
+              id: m.id,
+              direction: m.direction,
+              type: str(m.metadataJson?.waType) || (m.templateName ? "template" : m.mediaUrl ? "media" : "text"),
+              body: m.body,
+              mediaUrl: m.mediaUrl ?? null,
+              templateName: m.templateName ?? null,
+              status: m.providerStatus ?? null,
+              error: m.errorMessage ?? null,
+              sentBy: m.sentByAdminName ?? null,
+              createdAt: m.createdAt,
+            })),
+          },
+        };
+      } catch (e) {
+        console.error("[mcp] conversations_timeline", e);
+        return { ok: false as const, error: "Could not load conversation" };
+      }
+    }
+    if (
+      name === "send_whatsapp"
+      || name === "send_wa"
+      || name === "send_contact_whatsapp"
+    ) {
+      if (!(await adminMayUseWhatsapp(admin))) {
+        return { ok: false as const, error: "whatsapp_disabled" };
+      }
+      let kind: ConversationHubKind = str(args.kind) === "unknown" ? "unknown" : "contact";
+      let entityId = Number(args.id || args.contactId || 0);
+      if (name === "send_contact_whatsapp") {
+        kind = "contact";
+        if (!entityId && args.phone) {
+          const found = await findContactIdByPhone(whatsappToE164(str(args.phone)));
+          if (!found) return { ok: false as const, error: "contact_not_found" };
+          entityId = found;
+        }
+      }
+      if (!Number.isFinite(entityId) || entityId <= 0) {
+        return { ok: false as const, error: "kind + id (or contactId/phone) required" };
+      }
+      const mediaTypeRaw = str(args.mediaType).trim().toLowerCase();
+      const mediaType =
+        mediaTypeRaw === "image"
+        || mediaTypeRaw === "document"
+        || mediaTypeRaw === "audio"
+        || mediaTypeRaw === "video"
+          ? mediaTypeRaw
+          : undefined;
+      try {
+        const result = await deliverHubConversationMessage({
+          admin,
+          kind,
+          entityId,
+          channel: "whatsapp",
+          body: str(args.body),
+          templateName: str(args.templateName) || undefined,
+          templateLanguage: str(args.templateLanguage) || undefined,
+          mediaUrl: str(args.mediaUrl) || undefined,
+          mediaContentType: str(args.mediaContentType) || undefined,
+          mediaFilename: str(args.mediaFilename) || undefined,
+          mediaType,
+        });
+        if (!result.ok) {
+          return {
+            ok: false as const,
+            error: result.error || "send_failed",
+            result: {
+              warning: result.warning,
+              sessionWindowOpen: result.sessionWindowOpen,
+            },
+          };
+        }
+        return { ok: true as const, result };
+      } catch (e) {
+        console.error("[mcp] send_whatsapp", e);
+        return { ok: false as const, error: "WhatsApp send failed" };
+      }
+    }
     return { ok: false as const, error: "Unhandled tool" };
   }
 
@@ -4425,8 +7352,19 @@ ${emailButton(`${siteOrigin()}/admin/login`, "Open admin login")}`,
   app.post("/api/mcp/tools/call", requireAdmin, async (req: AuthedRequest, res) => {
     try {
       const name = str(req.body?.name);
-      const args = (req.body?.arguments || req.body || {}) as Record<string, unknown>;
-      const confirm = Boolean(req.body?.confirm);
+      const rawArgs = req.body?.arguments;
+      const args: Record<string, unknown> =
+        rawArgs && typeof rawArgs === "object" && !Array.isArray(rawArgs)
+          ? { ...(rawArgs as Record<string, unknown>) }
+          : {};
+      // Admin UI / Claude: confirm on body or args; phrase required to execute
+      if (req.body?.confirm && !args.confirm_phrase) {
+        args.confirm_phrase = "CONFIRM";
+      }
+      const confirm =
+        Boolean(req.body?.confirm) ||
+        Boolean(args.confirm) ||
+        str(args.confirm_phrase) === "CONFIRM";
       const result = await executeMcpTool(req.admin!, name, args, confirm);
       await getPool().execute(
         `INSERT INTO mcp_audit_logs (admin_id, tool_name, confirm, request_json, result_json, error_message) VALUES (?,?,?,?,?,?)`,
@@ -4444,22 +7382,279 @@ ${emailButton(`${siteOrigin()}/admin/login`, "Open admin login")}`,
     }
   });
 
-  app.get("/.well-known/oauth-authorization-server/api/mcp", (_req, res) => {
-    const base = siteOrigin();
-    res.json({
-      issuer: base,
-      authorization_endpoint: `${base}/api/mcp/oauth/authorize`,
-      token_endpoint: `${base}/api/mcp/oauth/token`,
-      registration_endpoint: `${base}/api/mcp/oauth/register`,
-      response_types_supported: ["code"],
-      grant_types_supported: ["authorization_code"],
-      code_challenge_methods_supported: ["S256"],
+  /** Claude/Cursor remote MCP: challenge unauthenticated clients with PRM URL. */
+  async function requireMcpAuth(
+    req: AuthedRequest,
+    res: Response,
+    next: NextFunction,
+  ): Promise<void> {
+    const challenge =
+      `Bearer FAKESECRET_g3h4i5j6k7l8m9n0o1p2="${siteOrigin()}/.well-known/oauth-protected-resource", scope="${MCP_SCOPE}"`;
+    const fail = (reason: string) => {
+      const auth = req.headers.authorization;
+      const bearerTok = parseBearerAuthorization(auth);
+      const bodyMethod =
+        req.body && typeof req.body === "object"
+          ? String((req.body as { method?: unknown }).method || "")
+          : "";
+      console.warn("[mcp] auth_reject", {
+        reason,
+        host: req.headers.host || null,
+        xfHost: req.headers["x-forwarded-host"] || null,
+        proto: req.headers["x-forwarded-proto"] || null,
+        hasAuth: Boolean(auth),
+        authScheme: auth ? String(auth).split(/\s+/)[0] : null,
+        authLen: auth ? String(auth).length : 0,
+        bearerLen: bearerTok ? bearerTok.length : 0,
+        // Detect Claude sending literal "undefined" after a bad token parse
+        bearerIsUndefinedLiteral: bearerTok === "undefined",
+        mcpMethod: String(req.headers["mcp-method"] || "") || null,
+        bodyMethod: bodyMethod || null,
+        ua: String(req.headers["user-agent"] || "").slice(0, 120) || null,
+        accept: String(req.headers.accept || "").slice(0, 80) || null,
+        contentType: String(req.headers["content-type"] || "").slice(0, 60) || null,
+        allHeaderNames: Object.keys(req.headers).sort(),
+      });
+      res.setHeader("WWW-Authenticate", challenge);
+      // OFG/DockNow parity: plain body only — extra fields can confuse Claude's client
+      res.status(401).json({ error: "Unauthorized" });
+    };
+    try {
+      const bearer = parseBearerAuthorization(req.headers.authorization);
+      if (bearer) {
+        const [mcpRows] = await getPool().query<RowDataPacket[]>(
+          `SELECT t.admin_id, a.*
+             FROM mcp_oauth_tokens t
+             JOIN admins a ON a.id = t.admin_id
+            WHERE t.token_hash = ? AND t.revoked_at IS NULL AND t.expires_at > NOW()
+              AND a.status = 'active'
+            LIMIT 1`,
+          [sha256(bearer)],
+        );
+        if (mcpRows[0]) {
+          await getPool().execute(
+            `UPDATE mcp_oauth_tokens SET last_used_at = NOW() WHERE token_hash = ?`,
+            [sha256(bearer)],
+          );
+          req.admin = mapAdminRow(mcpRows[0]);
+          next();
+          return;
+        }
+        fail("bearer_unknown_or_expired");
+        return;
+      }
+      if (req.headers.authorization) {
+        fail("authorization_not_bearer");
+        return;
+      }
+      // Cookie session also works (browser authorize /admin tools).
+      const token = readAdminToken(req);
+      if (!token) {
+        fail("missing_authorization");
+        return;
+      }
+      const payload = verifyAdminToken(token);
+      if (!payload || !(await isAdminSessionActive(payload))) {
+        fail("session_invalid");
+        return;
+      }
+      const [rows] = await getPool().query<RowDataPacket[]>(
+        `SELECT * FROM admins WHERE id = ? LIMIT 1`,
+        [payload.id],
+      );
+      if (!rows[0] || rows[0].status !== "active") {
+        fail("admin_inactive");
+        return;
+      }
+      req.admin = mapAdminRow(rows[0]);
+      next();
+    } catch (err) {
+      console.error("[mcp] requireMcpAuth", err);
+      fail("auth_error");
+    }
+  }
+
+
+  /** JSON Schema (MCP tool defs) → Zod for official MCP SDK registerTool. */
+  function mcpJsonSchemaToZod(
+    inputSchema: Record<string, unknown>,
+  ): z.ZodObject<Record<string, z.ZodTypeAny>> {
+    const props =
+      inputSchema.properties &&
+      typeof inputSchema.properties === "object" &&
+      !Array.isArray(inputSchema.properties)
+        ? (inputSchema.properties as Record<string, Record<string, unknown>>)
+        : {};
+    const required = new Set(
+      Array.isArray(inputSchema.required) ? inputSchema.required.map(String) : [],
+    );
+    const shape: Record<string, z.ZodTypeAny> = {};
+    for (const [key, prop] of Object.entries(props)) {
+      const p = prop || {};
+      let base: z.ZodTypeAny;
+      if (Array.isArray(p.enum) && p.enum.length > 0) {
+        const vals = p.enum.map(String) as [string, ...string[]];
+        base = z.enum(vals);
+      } else if (p.type === "integer") {
+        base = z.coerce.number().int();
+      } else if (p.type === "number") {
+        base = z.coerce.number();
+      } else if (p.type === "boolean") {
+        base = z.preprocess((v) => {
+          if (v === true || v === "true" || v === 1 || v === "1") return true;
+          if (v === false || v === "false" || v === 0 || v === "0") return false;
+          return v;
+        }, z.boolean());
+      } else if (p.type === "array") {
+        const items = (p.items || {}) as Record<string, unknown>;
+        if (items.type === "integer") base = z.array(z.coerce.number().int());
+        else if (items.type === "number") base = z.array(z.coerce.number());
+        else base = z.array(z.string());
+      } else {
+        base = z.string();
+      }
+      if (typeof p.description === "string" && p.description) {
+        base = base.describe(p.description);
+      }
+      shape[key] = required.has(key) ? base : base.optional();
+    }
+    // No .passthrough() — that emits invalid additionalProperties:{} which Claude drops.
+    return Object.keys(shape).length > 0 ? z.object(shape) : z.object({});
+  }
+
+  async function handleMcpStreamable(req: AuthedRequest, res: Response) {
+    const server = new McpServer({
+      name: "gomez-framework",
+      version: "1.0.0",
     });
+
+    for (const t of MCP_TOOLS) {
+      server.registerTool(
+        t.name,
+        {
+          description: t.description,
+          // Omit title/annotations — SDK still adds execution on list; we override list below.
+          inputSchema: mcpJsonSchemaToZod(t.inputSchema),
+        },
+        async (args) => {
+          const cleaned: Record<string, unknown> = {};
+          for (const [k, v] of Object.entries((args || {}) as Record<string, unknown>)) {
+            if (v !== undefined) cleaned[k] = v;
+          }
+          const confirm =
+            Boolean(cleaned.confirm) || str(cleaned.confirm_phrase) === "CONFIRM";
+          try {
+            const result = await executeMcpTool(req.admin!, t.name, cleaned, confirm);
+            await getPool().execute(
+              `INSERT INTO mcp_audit_logs (admin_id, tool_name, confirm, request_json, result_json, error_message) VALUES (?,?,?,?,?,?)`,
+              [
+                req.admin!.id,
+                t.name,
+                confirm ? 1 : 0,
+                JSON.stringify(sanitizeMcpArgsForLog(cleaned)),
+                JSON.stringify(result.result ?? null),
+                result.error || null,
+              ],
+            );
+            const payload = result.ok
+              ? {
+                  ok: true,
+                  dryRun: (result as { dryRun?: boolean }).dryRun || false,
+                  result: result.result,
+                }
+              : { ok: false, error: result.error };
+            return {
+              content: [{ type: "text" as const, text: JSON.stringify(payload, null, 2) }],
+              isError: !result.ok,
+            };
+          } catch (err) {
+            console.error("[mcp] tool", t.name, err);
+            return {
+              content: [{ type: "text" as const, text: "Tool call failed." }],
+              isError: true,
+            };
+          }
+        },
+      );
+    }
+
+    // Replace SDK tools/list so Claude never sees execution/annotations/$schema
+    // (those fields cause Connected-but-zero-tools on claude.ai).
+    server.server.setRequestHandler(ListToolsRequestSchema, async () => ({
+      tools: mcpToolsListForClaude(MCP_TOOLS),
+    }));
+
+    const transport = new StreamableHTTPServerTransport({
+      sessionIdGenerator: undefined,
+      enableJsonResponse: true,
+    });
+    await server.connect(transport);
+    await transport.handleRequest(req as any, res as any, req.body);
+  }
+
+  // Unauthenticated probe → RFC 9728 challenge (Claude discovery)
+  app.options("/api/mcp", (_req, res) => {
+    res.setHeader("Access-Control-Allow-Origin", "*");
+    res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+    res.setHeader(
+      "Access-Control-Allow-Headers",
+      "Authorization, Content-Type, Accept, Mcp-Session-Id",
+    );
+    return res.status(204).end();
+  });
+
+  app.get("/api/mcp", requireMcpAuth, (_req, res) => {
+    // Stateless JSON mode — GET not used for SSE sessions (OFG/DockNow parity).
+    return res.status(405).setHeader("Allow", "POST").json({ error: "use_post" });
+  });
+
+  app.post("/api/mcp", requireMcpAuth, (req: AuthedRequest, res) => {
+    void handleMcpStreamable(req, res).catch((err) => {
+      console.error("[mcp] streamable", err);
+      if (!res.headersSent) {
+        res.status(500).json({ error: "mcp_error" });
+      }
+    });
+  });
+
+  app.post("/api/mcp/", requireMcpAuth, (req: AuthedRequest, res) => {
+    void handleMcpStreamable(req, res).catch((err) => {
+      console.error("[mcp] streamable", err);
+      if (!res.headersSent) {
+        res.status(500).json({ error: "mcp_error" });
+      }
+    });
+  });
+
+  app.get("/.well-known/oauth-authorization-server", (_req, res) => {
+    res.json(mcpOauthAuthorizationServerMetadata());
+  });
+  app.get("/.well-known/oauth-authorization-server/api/mcp", (_req, res) => {
+    res.json(mcpOauthAuthorizationServerMetadata());
+  });
+  app.get("/.well-known/openid-configuration", (_req, res) => {
+    res.json(mcpOauthAuthorizationServerMetadata());
+  });
+  app.get("/.well-known/openid-configuration/api/mcp", (_req, res) => {
+    res.json(mcpOauthAuthorizationServerMetadata());
+  });
+  app.get("/.well-known/oauth-protected-resource", (_req, res) => {
+    res.json(mcpOauthProtectedResourceMetadata());
+  });
+  app.get("/.well-known/oauth-protected-resource/api/mcp", (_req, res) => {
+    res.json(mcpOauthProtectedResourceMetadata());
+  });
+  // OFG/DockNow parity — Claude often probes well-known under the resource path
+  app.get("/api/mcp/.well-known/oauth-authorization-server", (_req, res) => {
+    res.json(mcpOauthAuthorizationServerMetadata());
+  });
+  app.get("/api/mcp/.well-known/oauth-protected-resource", (_req, res) => {
+    res.json(mcpOauthProtectedResourceMetadata());
   });
 
   app.post("/api/mcp/oauth/register", async (req, res) => {
     try {
-      const clientId = crypto.randomBytes(16).toString("hex");
+      const clientId = `mcp_${crypto.randomBytes(18).toString("base64url")}`;
       const rawUris = Array.isArray(req.body?.redirect_uris) ? req.body.redirect_uris.map(String) : [];
       const redirectUris = rawUris.filter((u: string) => mcpRedirectUriOkForRegistration(u));
       if (!redirectUris.length) {
@@ -4473,10 +7668,17 @@ ${emailButton(`${siteOrigin()}/admin/login`, "Open admin login")}`,
         `INSERT INTO mcp_oauth_clients (client_id, client_name, redirect_uris_json) VALUES (?,?,?)`,
         [clientId, str(req.body?.client_name) || "MCP Client", JSON.stringify(redirectUris)],
       );
+      // OFG/DockNow: public clients must NOT include client_secret_expires_at
+      // (RFC 7591: that field is only for confidential clients with a secret).
       return res.status(201).json({
         client_id: clientId,
         client_id_issued_at: Math.floor(Date.now() / 1000),
+        client_name: str(req.body?.client_name) || "MCP Client",
         redirect_uris: redirectUris,
+        token_endpoint_auth_method: "none",
+        grant_types: ["authorization_code", "refresh_token"],
+        response_types: ["code"],
+        scope: MCP_SCOPE,
       });
     } catch (err) {
       console.error("[mcp] register", err);
@@ -4484,24 +7686,88 @@ ${emailButton(`${siteOrigin()}/admin/login`, "Open admin login")}`,
     }
   });
 
-  app.get("/api/mcp/oauth/authorize", requireAdmin, async (req: AuthedRequest, res) => {
+  // OFG/DockNow: validate PKCE → SPA consent (login via RequireAdmin). Never raw 401.
+  app.get("/api/mcp/oauth/authorize", async (req, res) => {
     try {
       const clientId = str(req.query.client_id);
       const redirectUri = str(req.query.redirect_uri);
       const state = str(req.query.state);
       const challenge = str(req.query.code_challenge);
       const method = str(req.query.code_challenge_method) || "S256";
-      if (!clientId || !redirectUri) return res.status(400).send("missing client_id or redirect_uri");
+      const scope = str(req.query.scope) || MCP_SCOPE;
+      const resourceParam = str(req.query.resource) || mcpResourceUrl();
+      const responseType = str(req.query.response_type) || "code";
+      if (!clientId || !redirectUri || responseType !== "code" || !challenge) {
+        return res.status(400).send("invalid_request");
+      }
       if (method !== "S256") return res.status(400).send("unsupported code_challenge_method");
-      if (!challenge) return res.status(400).send("code_challenge required");
 
       const [clients] = await getPool().query<RowDataPacket[]>(
         `SELECT * FROM mcp_oauth_clients WHERE client_id = ? LIMIT 1`, [clientId],
       );
-      if (!clients[0]) return res.status(400).send("Unknown client");
+      if (!clients[0]) {
+        if (!mcpRedirectUriOkForRegistration(redirectUri)) {
+          return res.status(400).send("unknown_client");
+        }
+        await getPool().execute(
+          `INSERT INTO mcp_oauth_clients (client_id, client_name, redirect_uris_json) VALUES (?,?,?)
+           ON DUPLICATE KEY UPDATE client_name = VALUES(client_name)`,
+          [
+            clientId,
+            "MCP client",
+            JSON.stringify([redirectUri, ...KNOWN_MCP_REDIRECT_URIS]),
+          ],
+        );
+      } else {
+        const registered = parseMcpRedirectUris(clients[0].redirect_uris_json);
+        if (!mcpRedirectUriAllowed(redirectUri, registered)) {
+          return res.status(400).send("invalid redirect_uri");
+        }
+      }
+
+      const consent = new URL(`${siteOrigin()}/admin/mcp-consent`);
+      consent.searchParams.set("client_id", clientId);
+      consent.searchParams.set("redirect_uri", redirectUri);
+      consent.searchParams.set("code_challenge", challenge);
+      consent.searchParams.set("code_challenge_method", "S256");
+      consent.searchParams.set("scope", scope);
+      consent.searchParams.set("resource", resourceParam);
+      if (state) consent.searchParams.set("state", state);
+      return res.redirect(302, consent.toString());
+    } catch (err) {
+      console.error("[mcp] authorize", err);
+      return res.status(500).send("authorize_failed");
+    }
+  });
+
+  app.post("/api/mcp/oauth/approve", requireAdmin, async (req: AuthedRequest, res) => {
+    try {
+      const clientId = str(req.body?.client_id);
+      const redirectUri = str(req.body?.redirect_uri);
+      const codeChallenge = str(req.body?.code_challenge);
+      const state = str(req.body?.state);
+      const approve = req.body?.approve !== false;
+      if (!clientId || !redirectUri) {
+        return res.status(400).json({ error: "invalid_request" });
+      }
+
+      const [clients] = await getPool().query<RowDataPacket[]>(
+        `SELECT * FROM mcp_oauth_clients WHERE client_id = ? LIMIT 1`, [clientId],
+      );
+      if (!clients[0]) return res.status(400).json({ error: "unknown_client" });
       const registered = parseMcpRedirectUris(clients[0].redirect_uris_json);
       if (!mcpRedirectUriAllowed(redirectUri, registered)) {
-        return res.status(400).send("invalid redirect_uri");
+        return res.status(400).json({ error: "invalid_redirect_uri" });
+      }
+
+      if (!approve) {
+        const deny = new URL(redirectUri);
+        deny.searchParams.set("error", "access_denied");
+        if (state) deny.searchParams.set("state", state);
+        return res.json({ redirect_to: deny.toString() });
+      }
+      if (!codeChallenge) {
+        return res.status(400).json({ error: "invalid_request" });
       }
 
       const code = crypto.randomBytes(24).toString("hex");
@@ -4509,29 +7775,95 @@ ${emailButton(`${siteOrigin()}/admin/login`, "Open admin login")}`,
         `INSERT INTO mcp_oauth_codes
           (code_hash, client_id, admin_id, redirect_uri, code_challenge, code_challenge_method, expires_at)
          VALUES (?,?,?,?,?,?,?)`,
-        [sha256(code), clientId, req.admin!.id, redirectUri, challenge, "S256", new Date(Date.now() + 10 * 60_000)],
+        [
+          sha256(code), clientId, req.admin!.id, redirectUri, codeChallenge, "S256",
+          new Date(Date.now() + 10 * 60_000),
+        ],
       );
-      const url = new URL(redirectUri);
-      url.searchParams.set("code", code);
-      if (state) url.searchParams.set("state", state);
-      return res.redirect(url.toString());
+      const ok = new URL(redirectUri);
+      ok.searchParams.set("code", code);
+      if (state) ok.searchParams.set("state", state);
+      // OFG/DockNow: do not set iss on the callback — Claude can mis-bind the token.
+      return res.json({
+        redirect_to: ok.toString(),
+        client_name: clients[0].client_name ? String(clients[0].client_name) : "MCP client",
+      });
     } catch (err) {
-      console.error("[mcp] authorize", err);
-      return res.status(500).send("authorize_failed");
+      console.error("[mcp] approve", err);
+      return res.status(500).json({ error: "approve_failed" });
     }
   });
 
   app.post("/api/mcp/oauth/token", async (req, res) => {
+    res.setHeader("Cache-Control", "no-store");
     try {
       const grantType = str(req.body?.grant_type) || "authorization_code";
+      const clientId = str(req.body?.client_id);
+      const resourceIn = str(req.body?.resource) || null;
+      console.info("[mcp] token_request", {
+        grantType,
+        clientIdPrefix: clientId ? clientId.slice(0, 12) : null,
+        hasCode: Boolean(str(req.body?.code)),
+        hasRefresh: Boolean(str(req.body?.refresh_token)),
+        hasVerifier: Boolean(str(req.body?.code_verifier)),
+        resource: resourceIn,
+        contentType: String(req.headers["content-type"] || "").slice(0, 60),
+        ua: String(req.headers["user-agent"] || "").slice(0, 80),
+        bodyKeys: req.body && typeof req.body === "object" ? Object.keys(req.body).sort() : [],
+      });
+      if (!clientId) return res.status(400).json({ error: "invalid_client" });
+
+      const [clients] = await getPool().query<RowDataPacket[]>(
+        `SELECT * FROM mcp_oauth_clients WHERE client_id = ? LIMIT 1`, [clientId],
+      );
+      if (!clients[0]) return res.status(400).json({ error: "invalid_client" });
+
+      if (grantType === "refresh_token") {
+        const refresh = str(req.body?.refresh_token);
+        if (!refresh) return res.status(400).json({ error: "invalid_request" });
+        const [tokRows] = await getPool().query<RowDataPacket[]>(
+          `SELECT * FROM mcp_oauth_tokens
+            WHERE refresh_token_hash = ? AND client_id = ? AND revoked_at IS NULL
+            LIMIT 1`,
+          [sha256(refresh), clientId],
+        );
+        if (!tokRows[0]) return res.status(400).json({ error: "invalid_grant" });
+
+        const access = crypto.randomBytes(32).toString("hex");
+        const newRefresh = crypto.randomBytes(32).toString("hex");
+        await getPool().execute(
+          `UPDATE mcp_oauth_tokens
+              SET token_hash = ?, refresh_token_hash = ?, expires_at = DATE_ADD(NOW(), INTERVAL 3600 SECOND), last_used_at = NOW()
+            WHERE id = ?`,
+          [
+            sha256(access),
+            sha256(newRefresh),
+            tokRows[0].id,
+          ],
+        );
+        console.info("[mcp] token_issued", {
+          grant: "refresh_token",
+          clientIdPrefix: clientId.slice(0, 12),
+          adminId: Number(tokRows[0].admin_id),
+          accessLen: access.length,
+        });
+        res.setHeader("Pragma", "no-cache");
+        return res.json({
+          access_token: access,
+          token_type: "bearer",
+          expires_in: 3600,
+          refresh_token: newRefresh,
+          scope: MCP_SCOPE,
+        });
+      }
+
       if (grantType !== "authorization_code") {
         return res.status(400).json({ error: "unsupported_grant_type" });
       }
       const code = str(req.body?.code);
-      const clientId = str(req.body?.client_id);
       const redirectUri = str(req.body?.redirect_uri);
       const codeVerifier = str(req.body?.code_verifier);
-      if (!code || !clientId || !redirectUri || !codeVerifier) {
+      if (!code || !redirectUri || !codeVerifier) {
         return res.status(400).json({ error: "invalid_request" });
       }
 
@@ -4557,19 +7889,54 @@ ${emailButton(`${siteOrigin()}/admin/login`, "Open admin login")}`,
       if (!consumed.affectedRows) return res.status(400).json({ error: "invalid_grant" });
 
       const access = crypto.randomBytes(32).toString("hex");
+      const refresh = crypto.randomBytes(32).toString("hex");
       await getPool().execute(
         `INSERT INTO mcp_oauth_tokens (token_hash, refresh_token_hash, client_id, admin_id, scopes, expires_at)
-         VALUES (?,?,?,?,?,?)`,
-        [sha256(access), null, clientId, rows[0].admin_id, "admin", new Date(Date.now() + 30 * 864e5)],
+         VALUES (?,?,?,?,?,DATE_ADD(NOW(), INTERVAL 3600 SECOND))`,
+        [
+          sha256(access),
+          sha256(refresh),
+          clientId,
+          rows[0].admin_id,
+          MCP_SCOPE,
+        ],
       );
+      console.info("[mcp] token_issued", {
+        grant: "authorization_code",
+        clientIdPrefix: clientId.slice(0, 12),
+        adminId: Number(rows[0].admin_id),
+        accessLen: access.length,
+        resource: resourceIn,
+      });
+      res.setHeader("Pragma", "no-cache");
       return res.json({
         access_token: access,
         token_type: "bearer",
-        expires_in: 30 * 86400,
+        expires_in: 3600,
+        refresh_token: refresh,
+        scope: MCP_SCOPE,
       });
     } catch (err) {
       console.error("[mcp] token", err);
       return res.status(500).json({ error: "token_failed" });
+    }
+  });
+
+  app.post("/api/mcp/oauth/revoke", async (req, res) => {
+    try {
+      const token = str(req.body?.token);
+      if (token) {
+        const hash = sha256(token);
+        await getPool().execute(
+          `UPDATE mcp_oauth_tokens SET revoked_at = NOW()
+            WHERE revoked_at IS NULL AND (token_hash = ? OR refresh_token_hash = ?)`,
+          [hash, hash],
+        );
+      }
+      return res.json({ revoked: true });
+    } catch (err) {
+      console.error("[mcp] revoke", err);
+      return res.json({ revoked: true });
     }
   });
 

@@ -1,0 +1,7 @@
+{
+  "mcpServers": {
+    "gomez-framework": {
+      "url": "https://www.go-mez.com/api/mcp"
+    }
+  }
+}

@@ -53,5 +53,42 @@ describe("CRM integration gaps (regression)", () => {
     expect(swagger).toContain("/admin/notifications/read:");
     expect(swagger).toContain("/mcp/oauth/token:");
     expect(swagger).toContain("send_email");
+    expect(swagger).toContain("/.well-known/oauth-protected-resource/api/mcp:");
+    expect(swagger).toContain("/.well-known/oauth-authorization-server/api/mcp:");
+    expect(swagger).toContain("gomez.crm.read");
+  });
+
+  it("routes .well-known to the API in vercel.json (not SPA)", () => {
+    const vercel = readFileSync(resolve(__dirname, "../vercel.json"), "utf8");
+    expect(vercel).toMatch(/well-known/);
+    expect(vercel).toContain('"/api/index.ts"');
+  });
+
+  it("exposes Streamable HTTP MCP at /api/mcp", () => {
+    expect(src).toContain("StreamableHTTPServerTransport");
+    expect(src).toContain("new McpServer");
+    expect(src).toContain('app.post("/api/mcp"');
+    expect(src).toContain("enableJsonResponse: true");
+    expect(src).toContain("ListToolsRequestSchema");
+    expect(src).toContain("mcpToolsListForClaude");
+    expect(src).toContain("parseBearerAuthorization");
+    expect(src).toContain('token_type: "bearer"');
+    expect(src).toContain('MCP_SCOPE = "gomez.crm.read"');
+    expect(src).toContain("withMcpWriteConfirm");
+    expect(src).toContain("MCP_CONFIRM_PROPERTIES");
+    expect(src).toContain("sanitizeMcpJsonRpcForClaude");
+    expect(src).toContain("WWW-Authenticate");
+    expect(src).toContain("oauth-protected-resource");
+    expect(src).toContain('/api/mcp/.well-known/oauth-authorization-server');
+    expect(src).toContain('/.well-known/oauth-authorization-server/api/mcp');
+    expect(src).toContain('app.post("/api/mcp/oauth/approve"');
+    expect(src).toContain("refresh_token");
+    // Public DCR must not advertise client_secret_expires_at (OFG/DockNow parity)
+    expect(src).toMatch(
+      /oauth\/register[\s\S]*?return res\.status\(201\)\.json\(\{[\s\S]*?scope: MCP_SCOPE,[\s\S]*?\}\);/,
+    );
+    expect(src).not.toMatch(
+      /oauth\/register[\s\S]*?client_secret_expires_at: 0[\s\S]*?scope: MCP_SCOPE/,
+    );
   });
 });

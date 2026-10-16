@@ -43,13 +43,17 @@ run_migration "database/migrations/20260920_203800_discovery_wizard.sql"
 run_migration "database/migrations/20260921_164700_crm_auth_team_tasks.sql"
 run_migration "database/migrations/20260921_170100_crm_docs_reminders_mcp.sql"
 run_migration "database/migrations/20260921_185400_seed_cesar_platform_owner.sql"
+run_migration "database/migrations/20261007_170000_contacts_conversations_whatsapp.sql"
 
 echo ""
-echo "🔍 Verifying system_settings + discovery + CRM ..."
+echo "🔍 Verifying system_settings + discovery + CRM + Conversations ..."
 "${MYSQL[@]}" -e "
   DESCRIBE system_settings;
   SELECT setting_key, setting_value FROM system_settings WHERE setting_key = 'app_version';
   SHOW TABLES LIKE 'discovery_%';
+  SHOW TABLES LIKE 'contacts';
+  SHOW TABLES LIKE 'conversations';
+  SHOW TABLES LIKE 'conversation_%';
   SELECT id, email, role, status FROM admins;
   SELECT slug, is_default FROM crm_workflows;
   SELECT COUNT(*) AS statuses FROM crm_workflow_statuses;

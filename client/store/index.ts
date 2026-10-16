@@ -8,6 +8,8 @@ import documentsReducer from "./slices/documentsSlice";
 import reminderFlowsReducer from "./slices/reminderFlowsSlice";
 import notificationsReducer from "./slices/notificationsSlice";
 import mcpReducer from "./slices/mcpSlice";
+import contactsReducer from "./slices/contactsSlice";
+import conversationsReducer from "./slices/conversationsSlice";
 
 export const store = configureStore({
   reducer: {
@@ -20,6 +22,8 @@ export const store = configureStore({
     reminderFlows: reminderFlowsReducer,
     notifications: notificationsReducer,
     mcp: mcpReducer,
+    contacts: contactsReducer,
+    conversations: conversationsReducer,
   },
 });
 

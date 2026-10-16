@@ -26,6 +26,9 @@ describe("CRM admin APIs (auth gated)", () => {
       "/api/admin/reminder-flows",
       "/api/admin/notifications",
       "/api/admin/integrations",
+      "/api/admin/contacts",
+      "/api/admin/conversations",
+      "/api/admin/conversations/access",
       "/api/admin/mcp/audit",
       "/api/mcp/tools",
     ]) {
@@ -46,6 +49,17 @@ describe("CRM admin APIs (auth gated)", () => {
       .post("/api/admin/documents/upload")
       .attach("file", Buffer.from("hello"), "hello.txt");
     expect(res.status).toBe(401);
+  });
+
+  it("redirects MCP authorize to SPA consent (OFG/DockNow pattern)", async () => {
+    const res = await request(app).get(
+      "/api/mcp/oauth/authorize?client_id=demo&redirect_uri=https%3A%2F%2Fclaude.ai%2Fapi%2Fmcp%2Fauth_callback&code_challenge=abc&code_challenge_method=S256&state=xyz&response_type=code",
+    );
+    expect(res.status).toBe(302);
+    const loc = String(res.headers.location || "");
+    expect(loc).toContain("/admin/mcp-consent?");
+    expect(loc).toContain("client_id=demo");
+    expect(loc).toContain("code_challenge=abc");
   });
 
   it("rejects unauthenticated team invite and watchers", async () => {

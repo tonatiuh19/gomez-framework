@@ -26,6 +26,7 @@ interface McpState {
   audit: McpAuditEntry[];
   loading: boolean;
   calling: boolean;
+  consentBusy: boolean;
   error: string | null;
   lastCallResult: unknown;
 }
@@ -35,6 +36,7 @@ const initialState: McpState = {
   audit: [],
   loading: false,
   calling: false,
+  consentBusy: false,
   error: null,
   lastCallResult: null,
 };
@@ -91,6 +93,34 @@ export const callMcpTool = createAsyncThunk<
   }
 });
 
+export const approveMcpConsent = createAsyncThunk<
+  string,
+  {
+    client_id: string;
+    redirect_uri: string;
+    code_challenge: string;
+    code_challenge_method?: string;
+    scope?: string;
+    resource?: string;
+    state?: string;
+    approve: boolean;
+  },
+  { rejectValue: string }
+>("mcp/approveConsent", async (body, { rejectWithValue }) => {
+  try {
+    const { data } = await api.post<{ redirect_to: string }>(
+      "/mcp/oauth/approve",
+      body,
+    );
+    if (!data.redirect_to) {
+      return rejectWithValue("Missing redirect");
+    }
+    return data.redirect_to;
+  } catch (e) {
+    return rejectWithValue(formatAxiosError(e, "Could not complete MCP consent"));
+  }
+});
+
 const mcpSlice = createSlice({
   name: "mcp",
   initialState,
@@ -126,6 +156,17 @@ const mcpSlice = createSlice({
       })
       .addCase(callMcpTool.rejected, (state, action) => {
         state.calling = false;
+        state.error = action.payload || "Failed";
+      })
+      .addCase(approveMcpConsent.pending, (state) => {
+        state.consentBusy = true;
+        state.error = null;
+      })
+      .addCase(approveMcpConsent.fulfilled, (state) => {
+        state.consentBusy = false;
+      })
+      .addCase(approveMcpConsent.rejected, (state, action) => {
+        state.consentBusy = false;
         state.error = action.payload || "Failed";
       });
   },

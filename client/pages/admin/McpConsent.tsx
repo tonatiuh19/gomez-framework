@@ -1,10 +1,12 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Shield } from "lucide-react";
+import { useSearchParams } from "react-router-dom";
+import { Loader2, Shield, ShieldCheck } from "lucide-react";
 import PageMeta from "@/components/PageMeta";
 import { Button } from "@/components/ui/button";
 import { useAppDispatch, useAppSelector } from "@/store/hooks";
 import {
+  approveMcpConsent,
   callMcpTool,
   fetchMcpAudit,
   fetchMcpTools,
@@ -13,23 +15,122 @@ import {
 export default function AdminMcpConsent() {
   const { t, i18n } = useTranslation();
   const dispatch = useAppDispatch();
-  const { tools, audit, loading, calling, error, lastCallResult } =
+  const [params] = useSearchParams();
+  const user = useAppSelector((s) => s.adminAuth.user);
+  const { tools, audit, loading, calling, consentBusy, error, lastCallResult } =
     useAppSelector((s) => s.mcp);
   const [selected, setSelected] = useState<string>("");
 
-  useEffect(() => {
-    void dispatch(fetchMcpTools());
-    void dispatch(fetchMcpAudit());
-  }, [dispatch]);
+  const oauth = useMemo(
+    () => ({
+      client_id: params.get("client_id") || "",
+      redirect_uri: params.get("redirect_uri") || "",
+      code_challenge: params.get("code_challenge") || "",
+      code_challenge_method: params.get("code_challenge_method") || "S256",
+      scope: params.get("scope") || "mcp",
+      resource: params.get("resource") || "",
+      state: params.get("state") || "",
+    }),
+    [params],
+  );
+
+  const isOauthConsent =
+    !!oauth.client_id && !!oauth.redirect_uri && !!oauth.code_challenge;
 
   useEffect(() => {
+    if (isOauthConsent) return;
+    void dispatch(fetchMcpTools());
+    void dispatch(fetchMcpAudit());
+  }, [dispatch, isOauthConsent]);
+
+  useEffect(() => {
+    if (isOauthConsent) return;
     if (!selected && tools.length) {
       const write = tools.find((x) => x.requiresConfirm);
       setSelected(write?.name || tools[0].name);
     }
-  }, [tools, selected]);
+  }, [tools, selected, isOauthConsent]);
 
   const selectedTool = tools.find((x) => x.name === selected);
+
+  const submitConsent = (approve: boolean) => {
+    void dispatch(approveMcpConsent({ ...oauth, approve }))
+      .unwrap()
+      .then((redirectTo) => {
+        window.location.href = redirectTo;
+      })
+      .catch(() => undefined);
+  };
+
+  if (isOauthConsent) {
+    return (
+      <div>
+        <PageMeta
+          title={t("crm.mcpConsent.oauthTitle")}
+          description={t("crm.mcpConsent.oauthSubtitle")}
+          canonical="/admin/mcp-consent"
+          noIndex
+        />
+        <div className="mx-auto max-w-lg border border-navy/10 bg-white">
+          <div className="flex items-start gap-3 border-b border-navy/10 bg-navy px-5 py-4 text-stone">
+            <ShieldCheck className="mt-0.5 h-5 w-5 shrink-0 text-gold" />
+            <div>
+              <h1 className="font-display text-lg font-bold uppercase tracking-[-0.02em]">
+                {t("crm.mcpConsent.oauthTitle")}
+              </h1>
+              <p className="mt-1 text-sm text-stone/70">
+                {t("crm.mcpConsent.oauthSubtitle")}
+              </p>
+            </div>
+          </div>
+          <div className="space-y-4 px-5 py-5 text-sm text-navy/70">
+            <p>
+              {t("crm.mcpConsent.oauthAs", {
+                name:
+                  user
+                    ? `${user.firstName} ${user.lastName}`.trim()
+                    : t("crm.mcpConsent.you"),
+                email: user?.email || "",
+              })}
+            </p>
+            <ul className="list-disc space-y-1.5 pl-5">
+              <li>{t("crm.mcpConsent.permTasks")}</li>
+              <li>{t("crm.mcpConsent.permTeam")}</li>
+              <li>{t("crm.mcpConsent.permCalendar")}</li>
+              <li>{t("crm.mcpConsent.permDocs")}</li>
+              <li>{t("crm.mcpConsent.permEmail")}</li>
+            </ul>
+            <p className="text-xs text-navy/45">{t("crm.mcpConsent.oauthNote")}</p>
+            {error && (
+              <div className="border border-destructive/20 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+                {error}
+              </div>
+            )}
+          </div>
+          <div className="flex flex-col-reverse gap-2 border-t border-navy/10 px-5 py-4 sm:flex-row sm:justify-end">
+            <Button
+              type="button"
+              variant="outline"
+              disabled={consentBusy}
+              onClick={() => submitConsent(false)}
+            >
+              {t("crm.mcpConsent.deny")}
+            </Button>
+            <Button
+              type="button"
+              variant="navy"
+              disabled={consentBusy}
+              onClick={() => submitConsent(true)}
+              className="gap-2"
+            >
+              {consentBusy ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
+              {t("crm.mcpConsent.allow")}
+            </Button>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div>

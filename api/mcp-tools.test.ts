@@ -55,4 +55,12 @@ describe("MCP CRM tool parity", () => {
       expect(src).toContain(`if (name === "${name}")`);
     }
   });
+
+  it("exposes confirm + confirm_phrase on every write tool (Claude strips undeclared args)", () => {
+    expect(src).toContain("withMcpWriteConfirm");
+    expect(src).toContain("MCP_CONFIRM_PROPERTIES");
+    expect(src).toContain(".map(withMcpWriteConfirm)");
+    // Spot-check high-traffic writes still declare confirm after finalize
+    expect(src).toMatch(/confirm_phrase[\s\S]*CONFIRM/);
+  });
 });

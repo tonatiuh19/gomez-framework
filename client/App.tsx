@@ -23,6 +23,8 @@ import AdminDocuments from "./pages/admin/Documents";
 import AdminReminderFlows from "./pages/admin/ReminderFlows";
 import AdminTeam from "./pages/admin/Team";
 import AdminMcpConsent from "./pages/admin/McpConsent";
+import AdminContacts from "./pages/admin/Contacts";
+import AdminConversations from "./pages/admin/Conversations";
 
 const queryClient = new QueryClient();
 
@@ -64,6 +66,8 @@ const App = () => (
                   element={<AdminReminderFlows />}
                 />
                 <Route path="team" element={<AdminTeam />} />
+                <Route path="contacts" element={<AdminContacts />} />
+                <Route path="conversations" element={<AdminConversations />} />
                 <Route path="mcp-consent" element={<AdminMcpConsent />} />
               </Route>
 

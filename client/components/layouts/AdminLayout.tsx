@@ -14,6 +14,9 @@ import {
   ChevronRight,
   Bell,
   Plug,
+  BookUser,
+  MessageCircle,
+  Lock,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { useAppDispatch, useAppSelector } from "@/store/hooks";
@@ -40,6 +43,13 @@ const NAV_ITEMS = [
     icon: Zap,
   },
   { to: "/admin/team", labelKey: "adminNav.team", icon: Users },
+  { to: "/admin/contacts", labelKey: "adminNav.contacts", icon: BookUser },
+  {
+    to: "/admin/conversations",
+    labelKey: "adminNav.conversations",
+    icon: MessageCircle,
+    lockWhen: "conversations" as const,
+  },
   { to: "/admin/mcp-consent", labelKey: "adminNav.mcp", icon: Plug },
 ] as const;
 
@@ -270,7 +280,17 @@ export default function AdminLayout() {
                     }`}
                   />
                   {!collapsed && (
-                    <span className="truncate">{t(item.labelKey)}</span>
+                    <span className="flex min-w-0 flex-1 items-center gap-1.5 truncate">
+                      <span className="truncate">{t(item.labelKey)}</span>
+                      {"lockWhen" in item &&
+                        item.lockWhen === "conversations" &&
+                        !user?.conversationsEnabled && (
+                          <Lock
+                            className="h-3 w-3 shrink-0 text-stone/35"
+                            aria-hidden
+                          />
+                        )}
+                    </span>
                   )}
                   {isActive && collapsed && (
                     <span className="absolute left-0 top-1/2 h-5 w-0.5 -translate-y-1/2 rounded-r-full bg-gold" />
