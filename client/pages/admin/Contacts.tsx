@@ -2,14 +2,8 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { BookUser, MessageCircle, Pencil, Plus, Trash2 } from "lucide-react";
-import { AgGridReact } from "ag-grid-react";
-import {
-  AllCommunityModule,
-  ModuleRegistry,
-  themeQuartz,
-  type ColDef,
-  type ICellRendererParams,
-} from "ag-grid-community";
+import { DataGrid, type ColDef } from "@tonatiuh19/gomez-ui";
+import type { ICellRendererParams } from "ag-grid-community";
 import PageMeta from "@/components/PageMeta";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -49,22 +43,6 @@ import {
 } from "@/store/slices/contactsSlice";
 import type { CrmContact } from "@shared/api";
 import { formatApiError } from "@/lib/api";
-
-ModuleRegistry.registerModules([AllCommunityModule]);
-
-const gridTheme = themeQuartz.withParams({
-  accentColor: "#C9A24B",
-  backgroundColor: "#ffffff",
-  borderColor: "rgba(11, 31, 58, 0.12)",
-  headerBackgroundColor: "#0b1f3a",
-  headerTextColor: "#F5F5F5",
-  foregroundColor: "#0b1f3a",
-  rowHoverColor: "rgba(201, 162, 75, 0.08)",
-  fontFamily: "Inter, sans-serif",
-  fontSize: 13,
-  headerFontSize: 11,
-  headerFontWeight: 700,
-});
 
 type FormState = {
   firstName: string;
@@ -315,17 +293,12 @@ export default function AdminContacts() {
           <p className="text-sm text-destructive">{error}</p>
         )}
 
-        <div className="overflow-hidden rounded-xl border border-navy/10 bg-white shadow-sm">
-          <AgGridReact<CrmContact>
-            theme={gridTheme}
-            rowData={contacts}
-            columnDefs={columnDefs}
-            domLayout="autoHeight"
-            loading={listLoading}
-            suppressCellFocus
-            getRowId={(p) => String(p.data.id)}
-          />
-        </div>
+        <DataGrid<CrmContact>
+          rowData={contacts}
+          columnDefs={columnDefs}
+          loading={listLoading}
+          getRowId={(p) => String(p.data.id)}
+        />
 
         {pagination && pagination.totalPages > 1 && (
           <p className="text-xs text-navy/45">

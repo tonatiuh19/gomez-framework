@@ -2,17 +2,25 @@
   "name": "gomez-framework",
   "private": true,
   "type": "module",
+  "workspaces": [
+    "packages/*"
+  ],
   "scripts": {
     "dev": "vite",
     "build": "vite build",
     "test": "vitest --run",
+    "test:packages": "npm run test -w @tonatiuh19/gomez-deploy && npm run test -w @tonatiuh19/gomez-ui",
     "format.fix": "prettier --write .",
     "typecheck": "tsc",
     "check:api-inline": "npx tsx scripts/check-api-inline.ts",
-    "deploy:prod": "npx tsx scripts/deploy-prod.ts",
-    "db:migrate": "bash scripts/apply-migrations.sh"
+    "deploy:prod": "gomez-deploy",
+    "deploy:stamp-version": "gomez-deploy --stamp-only",
+    "db:migrate": "bash scripts/apply-migrations.sh",
+    "packages:publish": "npm publish -w @tonatiuh19/gomez-deploy && npm publish -w @tonatiuh19/gomez-ui"
   },
   "dependencies": {
+    "@tonatiuh19/gomez-deploy": "*",
+    "@tonatiuh19/gomez-ui": "*",
     "@dnd-kit/core": "^6.3.1",
     "@dnd-kit/sortable": "^10.0.0",
     "@dnd-kit/utilities": "^3.2.2",

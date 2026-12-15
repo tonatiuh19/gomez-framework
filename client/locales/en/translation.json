@@ -26,7 +26,8 @@
     "roles": {
       "platform_owner": "Platform owner",
       "admin": "Admin"
-    }
+    },
+    "hub": "Report Hub"
   },
   "adminLogin": {
     "heading": "Sign in to Console",
@@ -378,6 +379,91 @@
       "permEmail": "Send branded email with Reply-To set to you",
       "allow": "Allow",
       "deny": "Deny"
+    }
+  },
+  "hub": {
+    "title": "Report Hub",
+    "description": "Apps request provider reports (AutoCheck first); Claude on the Mac pulls them through MCP and the hub delivers them by webhook.",
+    "ownerOnly": "Only platform owners can manage the report hub.",
+    "refresh": "Refresh",
+    "newApp": "New app",
+    "loading": "Loading…",
+    "cancel": "Cancel",
+    "notConfigured": "The hub is not configured yet. Set HUB_KEYS_JSON and HUB_ACTIVE_KEY_ID in Vercel and apply the report hub migration.",
+    "agent": {
+      "title": "Mac agent",
+      "lastSeen": "Last seen",
+      "none": "No agent has checked in yet. In Claude, add the custom connector below, sign in as a platform owner, then say \"process the hub queue\".",
+      "connectorUrl": "Connector URL",
+      "session": {
+        "ok": "logged in",
+        "login_required": "login required",
+        "unknown": "unknown"
+      }
+    },
+    "apps": {
+      "title": "Apps",
+      "empty": "No apps yet. Create one for StarKeeper to get an API key.",
+      "providers": "Providers",
+      "retention": "keeps reports {{days}} days",
+      "rateLimit": "{{n}} req/hour",
+      "webhook": "Webhook",
+      "noWebhook": "none (poll the job instead)",
+      "newLiveKey": "New live key",
+      "newTestKey": "New test key",
+      "rotateSecret": "Rotate webhook secret",
+      "disable": "Disable",
+      "enable": "Enable",
+      "status": {
+        "active": "Active",
+        "disabled": "Disabled"
+      }
+    },
+    "keys": {
+      "prefix": "Key",
+      "environment": "Env",
+      "scopes": "Scopes",
+      "lastUsed": "Last used",
+      "revoke": "Revoke",
+      "revoked": "Revoked"
+    },
+    "jobs": {
+      "title": "Jobs",
+      "empty": "No jobs.",
+      "requested": "Requested",
+      "app": "App",
+      "provider": "Provider",
+      "statusCol": "Status",
+      "attempts": "Attempts",
+      "error": "Error",
+      "retry": "Retry",
+      "cancel": "Cancel",
+      "status": {
+        "all": "All statuses",
+        "queued": "Queued",
+        "claimed": "In progress",
+        "completed": "Completed",
+        "failed": "Failed",
+        "expired": "Expired",
+        "cancelled": "Cancelled"
+      }
+    },
+    "create": {
+      "title": "New app",
+      "description": "An app gets API keys to request reports and receives signed webhooks.",
+      "name": "Name",
+      "slug": "Slug (a-z, 0-9, -)",
+      "webhook": "Webhook URL (https, optional)",
+      "retention": "Keep reports for (days)",
+      "submit": "Create app"
+    },
+    "secret": {
+      "apiKeyTitle": "New API key",
+      "webhookTitle": "Webhook signing secret",
+      "warning": "{{label}} — copy it now and store it in that app's environment variables. It will not be shown again.",
+      "copy": "Copy",
+      "copied": "Copied",
+      "done": "Done"
     }
   }
 }

@@ -56,7 +56,12 @@ shared/                   # Types shared by client + API (import type only from 
 
 scripts/
 ├── check-api-inline.ts   # Vercel inline-monolith gate
-└── deploy-prod.ts        # Pre-checks + vercel --prod
+├── deploy.config.ts      # App-only deploy knobs
+└── deploy-prod.ts        # Thin shim → @tonatiuh19/gomez-deploy
+
+packages/
+├── deploy/               # @tonatiuh19/gomez-deploy (CLI: gomez-deploy)
+└── ui/                   # @tonatiuh19/gomez-ui (DataGrid, …)
 ```
 
 ## Path Aliases
@@ -72,7 +77,9 @@ npm run build            # Production SPA → dist/
 npm test                 # Vitest (node + jsdom projects)
 npm run typecheck        # TypeScript
 npm run check:api-inline # Fail if api/index.ts has relative runtime imports
-npm run deploy:prod      # Inline gate + typecheck + tests + vercel --prod
+npm run deploy:prod      # gomez-deploy → gates + vercel --prod + stamp
+npm run deploy:stamp-version -- <ver>
+npm run test:packages    # package unit tests
 ```
 
 ## Testing Architecture
@@ -111,7 +118,9 @@ const { data, loading } = useAppSelector((s) => s.demo);
 
 - `vercel.json` routes `/api/*` → `api/index.ts`
 - SPA fallback → `index.html`
-- Use `npm run deploy:prod` (or `npx tsx scripts/deploy-prod.ts`)
+- Deploy CLI: `@tonatiuh19/gomez-deploy` (`gomez-deploy`) — see `packages/README.md`
+- Product apps install packages (GitHub Packages + `NODE_AUTH_TOKEN` on Vercel builds); keep only `deploy.config.ts` locally
+- Flags: `--dry-run`, `--allow-dirty`, `--skip-checks`, `--stamp-only <ver>`
 - Pass `--skip-checks` / `SKIP_DEPLOY_CHECKS=1` only in emergencies
 
 ## Architecture Notes

@@ -112,7 +112,18 @@ describe.runIf(hasDb)("MCP full functionality (DB)", () => {
     }>;
     expect(tools.length).toBeGreaterThanOrEqual(30);
 
-    const writes = tools.filter((t) => !t.readOnly);
+    // Report Hub agent tools (hub_*) are unattended by design: a person starts the run,
+    // the agent must not stop for a dry-run on every job (docs/report-hub-plan.md D1).
+    const hubTools = tools.filter((t) => t.name.startsWith("hub_"));
+    expect(hubTools.map((t) => t.name)).toEqual(
+      expect.arrayContaining(["hub_agent_checkin", "hub_jobs_claim", "hub_jobs_complete", "hub_jobs_fail"]),
+    );
+    for (const t of hubTools) {
+      expect(t.requiresConfirm).toBe(false);
+      expect(t.inputSchema.properties?.confirm).toBeFalsy();
+    }
+
+    const writes = tools.filter((t) => !t.readOnly && !t.name.startsWith("hub_"));
     const reads = tools.filter((t) => t.readOnly);
     expect(writes.length).toBeGreaterThan(0);
     expect(reads.length).toBeGreaterThan(0);

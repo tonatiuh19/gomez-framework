@@ -6,41 +6,51 @@ yarn-debug.log*
 yarn-error.log*
 lerna-debug.log*
 
-# Dependencies
+# Dependencies (npm only — no other lockfiles)
 node_modules
+pnpm-lock.yaml
+yarn.lock
 
 # Build output
 dist
 dist-ssr
 *.local
+*.tsbuildinfo
 
-# Environment variables
+# Test coverage
+coverage
+
+# Environment variables / secrets (keep templates)
 .env
 .env.*
 !.env.example
+*.pem
+*.key
+*.p12
+credentials.json
+service-account*.json
+# .npmrc stays tracked: it only references ${NODE_AUTH_TOKEN}
+
+# Vercel
+.vercel
+
+# Claude / agent local state
+.claude/settings.local.json
+.claude/worktrees/
+
+# Generated client documents (proposals, guides, pricing PDFs)
+reports/*.pdf
 
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json
 .idea
-.DS_Store
 *.suo
 *.ntvs*
 *.njsproj
 *.sln
 *.sw?
 
-# Vercel
-.vercel
-
-# TypeScript cache
-*.tsbuildinfo
-
-# Test coverage
-coverage
-
 # OS
 .DS_Store
 Thumbs.db
-.env*.local
-.env*

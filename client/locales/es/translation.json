@@ -26,7 +26,8 @@
     "roles": {
       "platform_owner": "Propietario de plataforma",
       "admin": "Admin"
-    }
+    },
+    "hub": "Hub de reportes"
   },
   "adminLogin": {
     "heading": "Iniciar sesión en la Consola",
@@ -378,6 +379,91 @@
       "permEmail": "Enviar correo con marca y Reply-To hacia ti",
       "allow": "Permitir",
       "deny": "Denegar"
+    }
+  },
+  "hub": {
+    "title": "Hub de reportes",
+    "description": "Las apps piden reportes de proveedores (primero AutoCheck); Claude en la Mac los obtiene por MCP y el hub los entrega por webhook.",
+    "ownerOnly": "Solo los dueños de la plataforma pueden administrar el hub de reportes.",
+    "refresh": "Actualizar",
+    "newApp": "Nueva app",
+    "loading": "Cargando…",
+    "cancel": "Cancelar",
+    "notConfigured": "El hub aún no está configurado. Define HUB_KEYS_JSON y HUB_ACTIVE_KEY_ID en Vercel y aplica la migración del hub.",
+    "agent": {
+      "title": "Agente en la Mac",
+      "lastSeen": "Visto por última vez",
+      "none": "Ningún agente se ha reportado. En Claude agrega el conector personalizado de abajo, inicia sesión como dueño de la plataforma y di \"procesa la cola del hub\".",
+      "connectorUrl": "URL del conector",
+      "session": {
+        "ok": "sesión activa",
+        "login_required": "requiere iniciar sesión",
+        "unknown": "desconocido"
+      }
+    },
+    "apps": {
+      "title": "Apps",
+      "empty": "Aún no hay apps. Crea una para StarKeeper para obtener una API key.",
+      "providers": "Proveedores",
+      "retention": "guarda reportes {{days}} días",
+      "rateLimit": "{{n}} solicitudes/hora",
+      "webhook": "Webhook",
+      "noWebhook": "ninguno (consulta el job)",
+      "newLiveKey": "Nueva key live",
+      "newTestKey": "Nueva key de prueba",
+      "rotateSecret": "Rotar secreto del webhook",
+      "disable": "Desactivar",
+      "enable": "Activar",
+      "status": {
+        "active": "Activa",
+        "disabled": "Desactivada"
+      }
+    },
+    "keys": {
+      "prefix": "Key",
+      "environment": "Entorno",
+      "scopes": "Permisos",
+      "lastUsed": "Último uso",
+      "revoke": "Revocar",
+      "revoked": "Revocada"
+    },
+    "jobs": {
+      "title": "Jobs",
+      "empty": "No hay jobs.",
+      "requested": "Solicitado",
+      "app": "App",
+      "provider": "Proveedor",
+      "statusCol": "Estado",
+      "attempts": "Intentos",
+      "error": "Error",
+      "retry": "Reintentar",
+      "cancel": "Cancelar",
+      "status": {
+        "all": "Todos los estados",
+        "queued": "En cola",
+        "claimed": "En proceso",
+        "completed": "Completado",
+        "failed": "Fallido",
+        "expired": "Expirado",
+        "cancelled": "Cancelado"
+      }
+    },
+    "create": {
+      "title": "Nueva app",
+      "description": "Una app recibe API keys para pedir reportes y webhooks firmados.",
+      "name": "Nombre",
+      "slug": "Slug (a-z, 0-9, -)",
+      "webhook": "URL del webhook (https, opcional)",
+      "retention": "Guardar reportes por (días)",
+      "submit": "Crear app"
+    },
+    "secret": {
+      "apiKeyTitle": "Nueva API key",
+      "webhookTitle": "Secreto para firmar webhooks",
+      "warning": "{{label}} — cópialo ahora y guárdalo en las variables de entorno de esa app. No se volverá a mostrar.",
+      "copy": "Copiar",
+      "copied": "Copiado",
+      "done": "Listo"
     }
   }
 }

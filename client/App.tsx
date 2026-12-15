@@ -22,6 +22,7 @@ import AdminCalendar from "./pages/admin/Calendar";
 import AdminDocuments from "./pages/admin/Documents";
 import AdminReminderFlows from "./pages/admin/ReminderFlows";
 import AdminTeam from "./pages/admin/Team";
+import AdminHub from "./pages/admin/Hub";
 import AdminMcpConsent from "./pages/admin/McpConsent";
 import AdminContacts from "./pages/admin/Contacts";
 import AdminConversations from "./pages/admin/Conversations";
@@ -69,6 +70,7 @@ const App = () => (
                 <Route path="contacts" element={<AdminContacts />} />
                 <Route path="conversations" element={<AdminConversations />} />
                 <Route path="mcp-consent" element={<AdminMcpConsent />} />
+                <Route path="hub" element={<AdminHub />} />
               </Route>
 
               {/* ADD ALL CUSTOM ROUTES ABOVE THE CATCH-ALL "*" ROUTE */}

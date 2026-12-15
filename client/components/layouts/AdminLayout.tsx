@@ -17,6 +17,7 @@ import {
   BookUser,
   MessageCircle,
   Lock,
+  Network,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { useAppDispatch, useAppSelector } from "@/store/hooks";
@@ -51,6 +52,7 @@ const NAV_ITEMS = [
     lockWhen: "conversations" as const,
   },
   { to: "/admin/mcp-consent", labelKey: "adminNav.mcp", icon: Plug },
+  { to: "/admin/hub", labelKey: "adminNav.hub", icon: Network },
 ] as const;
 
 export default function AdminLayout() {

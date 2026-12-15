@@ -34,6 +34,14 @@ export default defineConfig(() => ({
     alias: {
       "@": path.resolve(__dirname, "./client"),
       "@shared": path.resolve(__dirname, "./shared"),
+      "@tonatiuh19/gomez-deploy": path.resolve(
+        __dirname,
+        "./packages/deploy/src/index.ts",
+      ),
+      "@tonatiuh19/gomez-ui": path.resolve(
+        __dirname,
+        "./packages/ui/src/index.ts",
+      ),
     },
   },
 }));

@@ -579,3 +579,217 @@ export interface McpToolCallResponse {
   result?: unknown;
   error?: string;
 }
+
+// ---------------------------------------------------------------------------
+// Report Hub (docs/report-hub-plan.md) — consumer API /api/hub/v1 + admin /api/admin/hub
+// ---------------------------------------------------------------------------
+
+export type HubProvider = "autocheck";
+export type HubJobStatus = "queued" | "claimed" | "completed" | "failed" | "cancelled" | "expired";
+export type HubEnvironment = "live" | "test";
+export type HubErrorCode =
+  | "vin_not_found"
+  | "no_records"
+  | "login_required"
+  | "mfa_required"
+  | "captcha"
+  | "session_expired"
+  | "provider_error"
+  | "provider_timeout"
+  | "layout_changed"
+  | "incomplete_capture"
+  | "identity_mismatch"
+  | "schema_invalid"
+  | "lease_expired"
+  | "deadline_exceeded"
+  | "cancelled";
+export type HubWebhookEventType =
+  | "report.ready"
+  | "report_job.failed"
+  | "report_job.expired"
+  | "report_job.cancelled"
+  | "ping";
+
+export interface HubCreateJobRequest {
+  provider: HubProvider;
+  kind?: "vehicle_history";
+  vin: string;
+  externalRef?: string;
+  currentOdometer?: number;
+  priority?: number;
+  callbackUrl?: string;
+}
+
+export interface HubJob {
+  jobId: string;
+  provider: string;
+  kind: string;
+  environment: HubEnvironment;
+  status: HubJobStatus;
+  vin: string | null;
+  externalRef: string | null;
+  priority: number;
+  attempts: number;
+  maxAttempts: number;
+  errorCode: HubErrorCode | string | null;
+  errorMessage: string | null;
+  reportId: string | null;
+  requestedAt: string | null;
+  claimedAt: string | null;
+  completedAt: string | null;
+  deadlineAt: string | null;
+}
+
+export interface HubInspection {
+  date: string;
+  odometer: number | null;
+  result: "pass" | "fail" | "other";
+  rawResult?: string;
+  type?: string;
+  certificate?: string | null;
+}
+
+export interface HubVehicleSignalsDto {
+  testCount: number;
+  lastResult: "pass" | "fail" | "other" | null;
+  lastTestDate: string | null;
+  daysSinceLastTest: number | null;
+  recentFail: boolean;
+  unresolvedFail: boolean;
+  failThenPass: Array<{ failDate: string; passDate: string; days: number; miles: number | null }>;
+  odometerRollback: Array<{ date: string; odometer: number; previousMax: number }>;
+  avgMilesPerYear: number | null;
+  maxGapMilesPerYear: { from: string; to: string; milesPerYear: number } | null;
+  milesSinceLastTest: number | null;
+  currentOdometerBelowLastTest: boolean;
+  thresholds: Record<string, number>;
+}
+
+/** autocheck.vehicle_history.v0-draft — locked after the real report path is confirmed. */
+export interface HubAutoCheckData {
+  vin: string;
+  pulledAt?: string;
+  reportDate?: string | null;
+  noRecords?: boolean;
+  vehicle?: { year?: number | string; make?: string; model?: string; trim?: string };
+  inspections: HubInspection[];
+  sections?: Record<string, unknown>;
+  pageSectionsSeen?: string[];
+}
+
+export interface HubReportSummary {
+  reportId: string;
+  provider: string;
+  kind: string;
+  schemaVersion: string;
+  vin: string | null;
+  reportDate: string | null;
+  capturedAt: string | null;
+  source: "agent_browser" | "manual_entry";
+  status: "ready" | "purged";
+  purgeAfter: string | null;
+  summary: { noRecords?: boolean; inspectionCount?: number; signals?: HubVehicleSignalsDto };
+}
+
+export interface HubReport extends HubReportSummary {
+  signals: HubVehicleSignalsDto | null;
+  data: HubAutoCheckData | null;
+}
+
+export interface HubWebhookEvent {
+  id: string;
+  type: HubWebhookEventType;
+  createdAt: string;
+  data: {
+    jobId?: string;
+    reportId?: string | null;
+    provider?: string;
+    kind?: string;
+    externalRef?: string | null;
+    status?: string;
+    errorCode?: string | null;
+    consumer?: string;
+  };
+}
+
+export interface HubApiKeyDto {
+  id: string;
+  label: string;
+  prefix: string;
+  scopes: string[];
+  environment: HubEnvironment;
+  lastUsedAt: string | null;
+  expiresAt: string | null;
+  revokedAt: string | null;
+  createdAt: string | null;
+}
+
+export interface HubConsumerDto {
+  id: string;
+  slug: string;
+  name: string;
+  status: "active" | "disabled";
+  allowedProviders: string[];
+  retentionDays: number;
+  rateLimitPerHour: number;
+  webhookUrl: string | null;
+  hasWebhookSecret: boolean;
+  createdAt: string | null;
+  keys: HubApiKeyDto[];
+}
+
+export interface HubAgentDto {
+  agentId: string;
+  adminEmail: string | null;
+  online: boolean;
+  lastSeenAt: string | null;
+  sessions: Record<string, string>;
+  appVersion: string | null;
+}
+
+export interface HubAdminOverviewResponse {
+  configured: boolean;
+  enabledProviders: string[];
+  consumers: HubConsumerDto[];
+  agents: HubAgentDto[];
+  jobCounts30d: Partial<Record<HubJobStatus, number>>;
+  deadWebhooks7d: number;
+}
+
+export interface HubAdminJob extends HubJob {
+  consumer: string;
+  leaseAgentId: string | null;
+}
+
+export interface HubAdminJobsResponse {
+  jobs: HubAdminJob[];
+}
+
+export interface HubCreateConsumerRequest {
+  slug: string;
+  name: string;
+  allowedProviders?: string[];
+  retentionDays?: number;
+  rateLimitPerHour?: number;
+  webhookUrl?: string | null;
+}
+
+export interface HubCreateConsumerResponse {
+  consumer: HubConsumerDto;
+  webhookSecret: string;
+}
+
+export interface HubCreateKeyRequest {
+  label?: string;
+  environment?: HubEnvironment;
+  scopes?: Array<"reports:request" | "reports:read">;
+  expiresInDays?: number;
+}
+
+export interface HubCreateKeyResponse {
+  id: string;
+  key: string;
+  prefix: string;
+  scopes: string[];
+  environment: HubEnvironment;
+}

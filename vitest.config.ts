@@ -20,7 +20,12 @@ export default defineConfig({
         resolve: { alias },
         test: {
           name: "node",
-          include: ["api/**/*.test.ts", "client/**/*.spec.ts"],
+          include: [
+            "api/**/*.test.ts",
+            "client/**/*.spec.ts",
+            "scripts/**/*.test.ts",
+            "packages/*/src/**/*.test.ts",
+          ],
           environment: "node",
           env: { VITEST: "true" },
           testTimeout: 45_000,

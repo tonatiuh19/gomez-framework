@@ -1,0 +1,12 @@
+# Product apps + this repo when publishing/installing from GitHub Packages.
+# Create a classic PAT: https://github.com/settings/tokens
+#   scopes: write:packages, read:packages, repo
+#
+# Local:
+#   export NODE_AUTH_TOKEN=ghp_xxx
+#   cp .npmrc.example .npmrc
+#
+# Vercel project env:
+#   NODE_AUTH_TOKEN=ghp_xxx  (read:packages is enough for installs)
+@tonatiuh19:registry=https://npm.pkg.github.com
+//npm.pkg.github.com/:_authToken=${NODE_AUTH_TOKEN}

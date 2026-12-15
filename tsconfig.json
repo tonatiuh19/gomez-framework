@@ -26,7 +26,10 @@
     "baseUrl": ".",
     "paths": {
       "@/*": ["./client/*"],
-      "@shared/*": ["./shared/*"]
+      "@shared/*": ["./shared/*"],
+      "@tonatiuh19/gomez-deploy": ["./packages/deploy/src/index.ts"],
+      "@tonatiuh19/gomez-ui": ["./packages/ui/src/index.ts"],
+      "@tonatiuh19/gomez-ui/*": ["./packages/ui/src/*"]
     }
   },
   "include": [
@@ -34,6 +37,8 @@
     "client/**/*",
     "shared/**/*",
     "scripts/**/*.ts",
+    "packages/*/src/**/*.ts",
+    "packages/*/src/**/*.tsx",
     "vite.config.ts",
     "vitest.config.ts"
   ],
