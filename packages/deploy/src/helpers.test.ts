@@ -99,3 +99,26 @@ describe("commit suggestion", () => {
     expect(suggestCommitMessage("")).toBe("");
   });
 });
+
+import { fallbackNotes, meaningfulFiles, sanitizeReleaseNotes } from "./releaseNotes";
+describe("release notes", () => {
+  it("filters files and cleans model output", () => {
+    expect(meaningfulFiles(["api/index.ts", "api/x.test.ts", "docs/a.md", "database/m.sql", "client/A.tsx"])).toEqual(["api/index.ts", "client/A.tsx"]);
+    expect(sanitizeReleaseNotes("What's new\n---\n• Admin: faster")).toBe("• Admin: faster");
+    expect(fallbackNotes([])).toContain("Behind-the-scenes");
+    expect(fallbackNotes(["feat: x"])).toBe("• feat: x");
+  });
+});
+
+import { parseVercelInspectStatus, pendingMigrations } from "./helpers";
+describe("inspect + migrations", () => {
+  it("reads vercel inspect status", () => {
+    expect(parseVercelInspectStatus("  status     ● Ready")).toBe("ready");
+    expect(parseVercelInspectStatus("  status     ● Error")).toBe("error");
+    expect(parseVercelInspectStatus("  status     ● Building")).toBe("building");
+    expect(parseVercelInspectStatus("nothing")).toBeNull();
+  });
+  it("lists pending migrations", () => {
+    expect(pendingMigrations(["b.sql", "a.sql", "x.md"], new Set(["a.sql"]))).toEqual(["b.sql"]);
+  });
+});

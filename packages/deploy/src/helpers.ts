@@ -180,3 +180,20 @@ export function suggestCommitMessage(status: string): string {
   const rest = files.length - shown;
   return `${type}(${scopes.join(",")}): ${parts.join("; ")}${rest > 0 ? ` (+${rest} more)` : ""}`;
 }
+
+/** "● Ready" / "● Error" / "● Building" from `vercel inspect`. null = could not tell. */
+export function parseVercelInspectStatus(output: string): "ready" | "error" | "building" | null {
+  const m = output.match(/status\s+●?\s*(\w+)/i);
+  if (!m) return null;
+  const st = m[1]!.toLowerCase();
+  if (st === "ready") return "ready";
+  if (st === "error" || st === "canceled" || st === "cancelled") return "error";
+  return "building";
+}
+
+export const NETWORK_ERROR = /fetch failed|ECONNRESET|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|socket hang up|network/i;
+
+/** Migration files not recorded as applied. */
+export function pendingMigrations(files: string[], applied: Set<string>): string[] {
+  return files.filter((f) => f.endsWith(".sql") && !applied.has(f)).sort();
+}

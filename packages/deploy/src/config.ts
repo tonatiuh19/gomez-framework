@@ -43,6 +43,11 @@ export type DeployConfig = {
   deployLock: boolean;
   /** Create and push git tag v<version> after success. */
   gitTag: boolean;
+  /** Table listing applied migration filenames ("" disables; skipped when the table is missing). */
+  migrationsTable: string;
+  migrationsDir: string;
+  /** Print "What's new" after success (Claude writes it when ANTHROPIC_API_KEY is set; Slack when configured). */
+  releaseNotes: boolean;
 };
 
 export const defaultDeployConfig: DeployConfig = {
@@ -73,6 +78,9 @@ export const defaultDeployConfig: DeployConfig = {
   vercelRetries: 2,
   deployLock: true,
   gitTag: true,
+  migrationsTable: "schema_migrations",
+  migrationsDir: "database/migrations",
+  releaseNotes: true,
 };
 
 const CONFIG_CANDIDATES = [

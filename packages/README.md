@@ -90,19 +90,28 @@ Keep `scripts/deploy.config.ts` (or `deploy.config.ts`) with `Partial<DeployConf
 
 ### E) What `gomez-deploy` runs (in order)
 
-1. DISRUPTING LABS banner (project, branch, commit, interactive/unattended)
+1. DISRUPTING LABS banner (project, branch, commit, mode, answer channels)
 2. Deploy lock (MySQL `GET_LOCK`; two deploys cannot overlap)
-3. Git gates: must be on `releaseBranch`, refuses tracked secrets (`.env*`, keys, `.npmrc` with a literal token), offers commit+push of a dirty tree, fails if behind origin, offers push if ahead
-4. Vercel login, required DB tables
-5. Full checks: api-inline → `validate:all` (or typecheck + **full** `npm test`) → local `npm run build` → git re-check
-6. Production env vars (runs even with `--skip-checks`)
-7. Version: pick patch / minor / major / custom (unattended → next patch)
-8. `vercel --prod --yes --scope <org>`; retries only on network loss with no deployment, `vercel inspect` on build failure
-9. Smoke tests with `vercel curl` on the new deployment (`smokeChecks`, default `/api/health` → `status: "ok"` and `/` → app shell)
-10. Failure → rollback (`rollbackOnFailure: "ask"` prompts in a terminal, rolls back automatically when unattended; `"auto"` / `"never"`)
-11. Stamp `app_version`, tag + push `vX.Y.Z`, post-deploy hook, stage timings, result banner
+3. Git menu: must be on `releaseBranch`, refuses tracked/dirty secrets, fails if behind origin.
+   Dirty or unpushed → **Commit + push with the suggested message / own message / I'll handle it (waits, Enter re-checks) / Abort**
+4. Vercel login · required DB tables · api-inline gate · pending migrations (`migrationsTable`, skipped if absent)
+5. Typecheck · **full test suite with the live Disrupting Labs test dashboard** (progress, ETA learned from past runs,
+   running files, slowest tests, last failure) · local build · git re-check (nothing changed during the checks)
+6. Test-data purge (`cleanupFixturesScript`) after tests and on **any** abort, including Ctrl+C
+7. Production env vars (always, even with `--skip-checks`)
+8. Version menu: patch (suggested) / minor / major / custom / type it / abort — validated by `versionPolicy`
+9. `vercel --prod --yes --scope <org>`: retries when the connection drops before a deployment exists;
+   when it drops after, follows the build with `vercel inspect` (up to 25 min)
+10. Smoke tests with `vercel curl` (stdout only) → on failure: rollback menu (unattended: rolls back)
+11. Stamp `app_version` (retries) · tag `vX.Y.Z` (never moves an existing tag) · "What's new" (Claude when
+    `ANTHROPIC_API_KEY`, Slack when `SLACK_BOT_TOKEN` + `SLACK_RELEASES_CHANNEL_ID`) · post-deploy hook
+12. Stage timings + success / failure banner (failure names the stage and the failed tests)
 
-Flags: `--dry-run`, `--yes`/`-y` (unattended), `--allow-dirty`, `--skip-checks`, `--stamp-only <ver>` (validated against the version policy).
+**Telegram (optional):** set `TELEGRAM_BOT_TOKEN`; every question is asked in the terminal *and* Telegram
+(first answer wins), plus started / live / aborted alerts. Without it: terminal only.
+
+Flags: `--dry-run` (everything except upload), `--yes`/`-y` (unattended: auto answers), `--allow-dirty`,
+`--skip-checks`, `--no-release-notes`, `--stamp-only <ver>` (validated).
 
 ## Publish
 

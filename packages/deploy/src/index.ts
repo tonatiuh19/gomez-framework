@@ -27,6 +27,8 @@ export {
   formatDuration,
   looksLikeSecretFile,
   npmrcHasLiteralToken,
+  parseVercelInspectStatus,
+  pendingMigrations,
   porcelainPaths,
   shouldRetryVercel,
   suggestCommitMessage,
@@ -37,3 +39,6 @@ export {
 } from "./helpers";
 
 export { bannerLines, renderBigText, resultBanner } from "./banner";
+
+export { ask, notify, setUnattended, type Answer, type Choice } from "./ask";
+export { collectRelease, postReleaseNotesToSlack, writeReleaseNotes } from "./releaseNotes";
