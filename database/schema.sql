@@ -1200,6 +1200,8 @@ CREATE TABLE IF NOT EXISTS `hub_jobs` (
   `error_message` VARCHAR(500) DEFAULT NULL,
   `retryable` TINYINT(1) DEFAULT NULL,
   `report_id` INT UNSIGNED DEFAULT NULL,
+  `parent_job_id` INT UNSIGNED DEFAULT NULL,
+  `reused` TINYINT(1) NOT NULL DEFAULT 0,
   `requested_at` DATETIME NOT NULL,
   `claimed_at` DATETIME DEFAULT NULL,
   `completed_at` DATETIME DEFAULT NULL,
@@ -1211,6 +1213,7 @@ CREATE TABLE IF NOT EXISTS `hub_jobs` (
   KEY `idx_hub_jobs_queue` (`status`, `environment`, `provider`, `priority`, `requested_at`),
   KEY `idx_hub_jobs_subject` (`subject_id`),
   KEY `idx_hub_jobs_consumer` (`consumer_id`, `requested_at`),
+  KEY `idx_hub_jobs_parent` (`parent_job_id`),
   CONSTRAINT `fk_hub_jobs_consumer` FOREIGN KEY (`consumer_id`) REFERENCES `hub_consumers` (`id`),
   CONSTRAINT `fk_hub_jobs_subject` FOREIGN KEY (`subject_id`) REFERENCES `hub_subjects` (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
@@ -1255,11 +1258,28 @@ CREATE TABLE IF NOT EXISTS `hub_agents` (
   `agent_id` VARCHAR(80) NOT NULL,
   `admin_id` INT UNSIGNED DEFAULT NULL,
   `label` VARCHAR(120) DEFAULT NULL,
-  `last_seen_at` DATETIME NOT NULL,
+  `last_seen_at` DATETIME DEFAULT NULL,
   `sessions_json` JSON DEFAULT NULL,
   `current_job_id` INT UNSIGNED DEFAULT NULL,
   `app_version` VARCHAR(40) DEFAULT NULL,
+  `watcher_seen_at` DATETIME DEFAULT NULL,
+  `watcher_version` VARCHAR(40) DEFAULT NULL,
   PRIMARY KEY (`agent_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Mac watcher tokens (gmza_…): poll-only; SHA-256 stored
+CREATE TABLE IF NOT EXISTS `hub_agent_tokens` (
+  `id` INT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `agent_id` VARCHAR(80) NOT NULL,
+  `token_prefix` VARCHAR(20) NOT NULL,
+  `token_hash` CHAR(64) NOT NULL,
+  `created_by_admin_id` INT UNSIGNED DEFAULT NULL,
+  `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `last_used_at` DATETIME DEFAULT NULL,
+  `revoked_at` DATETIME DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_hub_agent_tokens_hash` (`token_hash`),
+  KEY `idx_hub_agent_tokens_agent` (`agent_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- Append-only audit (never PII or report data)

@@ -399,7 +399,10 @@
         "ok": "logged in",
         "login_required": "login required",
         "unknown": "unknown"
-      }
+      },
+      "watcherSeen": "Watcher",
+      "newWatcher": "Watcher token",
+      "rotateWatcher": "Rotate watcher token"
     },
     "apps": {
       "title": "Apps",
@@ -463,7 +466,19 @@
       "warning": "{{label}} — copy it now and store it in that app's environment variables. It will not be shown again.",
       "copy": "Copy",
       "copied": "Copied",
-      "done": "Done"
+      "done": "Done",
+      "watcherTitle": "Mac watcher token",
+      "watcherWarning": "{{label}} — paste it into the installer on the Mac. It is shown once; issuing a new one stops the old one.",
+      "watcherInstall": "On the Mac, run this in Terminal and paste the token when asked:"
+    },
+    "alerts": {
+      "title": "Hub health"
+    },
+    "queue": {
+      "queued": "Queued",
+      "running": "Pulling now",
+      "oldest": "Oldest waiting",
+      "avgPull": "Avg pull"
     }
   }
 }

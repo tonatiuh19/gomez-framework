@@ -399,7 +399,10 @@
         "ok": "sesión activa",
         "login_required": "requiere iniciar sesión",
         "unknown": "desconocido"
-      }
+      },
+      "watcherSeen": "Vigilante",
+      "newWatcher": "Token del vigilante",
+      "rotateWatcher": "Rotar token del vigilante"
     },
     "apps": {
       "title": "Apps",
@@ -463,7 +466,19 @@
       "warning": "{{label}} — cópialo ahora y guárdalo en las variables de entorno de esa app. No se volverá a mostrar.",
       "copy": "Copiar",
       "copied": "Copiado",
-      "done": "Listo"
+      "done": "Listo",
+      "watcherTitle": "Token del vigilante de la Mac",
+      "watcherWarning": "{{label}} — pégalo en el instalador de la Mac. Solo se muestra una vez; generar otro desactiva el anterior.",
+      "watcherInstall": "En la Mac, ejecuta esto en Terminal y pega el token cuando lo pida:"
+    },
+    "alerts": {
+      "title": "Estado del hub"
+    },
+    "queue": {
+      "queued": "En cola",
+      "running": "Extrayendo",
+      "oldest": "Más antiguo",
+      "avgPull": "Promedio"
     }
   }
 }

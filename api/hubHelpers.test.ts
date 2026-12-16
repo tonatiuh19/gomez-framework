@@ -289,3 +289,65 @@ describe("MCP argument schema (SDK registration)", () => {
     expect(() => schema.parse({ jobId: "j", leaseToken: "l", data: "not an object" })).toThrow();
   });
 });
+
+import {
+  hubClampWaitSeconds,
+  hubComputeAlerts,
+  hubEstimateEtaSeconds,
+  hubGenerateAgentToken,
+  hubJobIsTerminal,
+  hubLooksLikeAgentToken,
+  hubLooksLikeHubCredential,
+} from "./index";
+
+describe("hub queue v2 helpers", () => {
+  it("watcher tokens are distinct from app keys and stored as hashes", () => {
+    const t = hubGenerateAgentToken();
+    expect(t.token).toMatch(/^gmza_[0-9A-Za-z]{40}$/);
+    expect(t.hash).toHaveLength(64);
+    expect(t.hash).not.toContain(t.token.slice(5));
+    expect(hubLooksLikeAgentToken(t.token)).toBe(true);
+    expect(hubLooksLikeAgentToken(`gmzk_live_${"A".repeat(40)}`)).toBe(false);
+    expect(hubLooksLikeHubCredential(t.token)).toBe(true);
+    expect(hubLooksLikeHubCredential(`gmzk_test_${"A".repeat(40)}`)).toBe(true);
+    expect(hubLooksLikeHubCredential("eyJhbGciOi")).toBe(false);
+  });
+
+  it("estimates ETA from jobs ahead, average pull and start-up", () => {
+    expect(hubEstimateEtaSeconds({ ahead: 0, running: 0, avgPullSeconds: null })).toBe(60 + 150);
+    expect(hubEstimateEtaSeconds({ ahead: 2, running: 1, avgPullSeconds: 120 })).toBe(3 * 120);
+    expect(hubEstimateEtaSeconds({ ahead: 0, running: 0, avgPullSeconds: 5 })).toBe(60 + 45); // clamped
+  });
+
+  it("clamps wait mode and knows terminal states", () => {
+    expect(hubClampWaitSeconds(undefined)).toBe(0);
+    expect(hubClampWaitSeconds("abc")).toBe(0);
+    expect(hubClampWaitSeconds("10")).toBe(10);
+    expect(hubClampWaitSeconds(999)).toBe(25);
+    expect(hubJobIsTerminal("completed")).toBe(true);
+    expect(hubJobIsTerminal("queued")).toBe(false);
+  });
+
+  it("raises health alerts", () => {
+    const base = {
+      configured: true,
+      queued: 0,
+      oldestQueuedMinutes: null,
+      agentSeenMinutesAgo: 1,
+      watcherSeenMinutesAgo: 0.2,
+      sessions: { autocheck: "ok" },
+      failed24h: 0,
+      finished24h: 0,
+      deadWebhooks7d: 0,
+    };
+    expect(hubComputeAlerts(base)).toEqual([]);
+    const codes = (o: Partial<typeof base>) => hubComputeAlerts({ ...base, ...o }).map((a) => a.code);
+    expect(codes({ sessions: { autocheck: "login_required" } })).toContain("login_required");
+    expect(codes({ agentSeenMinutesAgo: null, watcherSeenMinutesAgo: null })).toContain("agent_never_seen");
+    const offline = hubComputeAlerts({ ...base, agentSeenMinutesAgo: 60, watcherSeenMinutesAgo: 40, queued: 3 });
+    expect(offline[0]).toMatchObject({ code: "agent_offline", level: "critical" });
+    expect(codes({ oldestQueuedMinutes: 45 })).toContain("queue_stuck");
+    expect(codes({ failed24h: 4, finished24h: 10 })).toContain("high_failure_rate");
+    expect(codes({ configured: false })).toContain("not_configured");
+  });
+});

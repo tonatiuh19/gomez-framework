@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Copy, KeyRound, Network, Plus, RefreshCw, RotateCcw, XCircle } from "lucide-react";
+import { AlertTriangle, Copy, KeyRound, Laptop, Network, Plus, RefreshCw, RotateCcw, XCircle } from "lucide-react";
 import PageMeta from "@/components/PageMeta";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -26,6 +26,7 @@ import {
   clearRevealedSecret,
   createHubConsumer,
   createHubKey,
+  createHubWatcherToken,
   fetchHubJobs,
   fetchHubOverview,
   retryHubJob,
@@ -36,6 +37,8 @@ import {
 import type { HubConsumerDto } from "@shared/api";
 
 const MCP_URL = "https://www.go-mez.com/api/mcp";
+const WATCHER_INSTALL = "curl -fsSL https://www.go-mez.com/hub-watcher/install.sh -o /tmp/hub-install.sh && bash /tmp/hub-install.sh";
+const DEFAULT_AGENT_ID = "cesar-mac";
 
 function fmt(iso: string | null | undefined, locale: string): string {
   if (!iso) return "—";
@@ -156,9 +159,58 @@ export default function AdminHub() {
         <div className="mb-4 border border-gold/40 bg-gold/10 px-4 py-3 text-sm text-navy">{t("hub.notConfigured")}</div>
       )}
 
+      {/* Health alerts */}
+      {overview?.alerts?.length ? (
+        <section className="mb-6 space-y-2" aria-label={t("hub.alerts.title")}>
+          {overview.alerts.map((a) => (
+            <div
+              key={a.code + a.message}
+              className={`flex items-start gap-3 border px-4 py-3 text-sm ${
+                a.level === "critical" ? "border-red-200 bg-red-50 text-red-800" : "border-gold/40 bg-gold/10 text-navy"
+              }`}
+            >
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+              <span>{t(`hub.alerts.${a.code}`, { defaultValue: a.message })}</span>
+            </div>
+          ))}
+        </section>
+      ) : null}
+
+      {/* Queue snapshot */}
+      {overview?.queue && (
+        <section className="mb-6 grid grid-cols-2 gap-3 sm:grid-cols-4">
+          {[
+            { label: t("hub.queue.queued"), value: String(overview.queue.queued) },
+            { label: t("hub.queue.running"), value: String(overview.queue.running) },
+            { label: t("hub.queue.oldest"), value: fmt(overview.queue.oldestQueuedAt, i18n.language) },
+            {
+              label: t("hub.queue.avgPull"),
+              value: overview.queue.avgPullSeconds ? `${Math.round(overview.queue.avgPullSeconds / 6) / 10} min` : "—",
+            },
+          ].map((k) => (
+            <div key={k.label} className="border border-navy/10 bg-white p-4">
+              <div className="text-xs font-bold uppercase tracking-wide text-navy/50">{k.label}</div>
+              <div className="mt-1 text-lg font-semibold text-navy">{k.value}</div>
+            </div>
+          ))}
+        </section>
+      )}
+
       {/* Agent */}
       <section className="mb-6 border border-navy/10 bg-white p-5">
-        <h2 className="mb-3 text-xs font-bold uppercase tracking-wide text-navy/60">{t("hub.agent.title")}</h2>
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-xs font-bold uppercase tracking-wide text-navy/60">{t("hub.agent.title")}</h2>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={mutating}
+            onClick={() => void dispatch(createHubWatcherToken(overview?.agents[0]?.agentId ?? DEFAULT_AGENT_ID))}
+          >
+            <Laptop className="h-3.5 w-3.5" />
+            {overview?.agents.some((a) => a.watcherTokenPrefix) ? t("hub.agent.rotateWatcher") : t("hub.agent.newWatcher")}
+          </Button>
+        </div>
         {overview?.agents.length ? (
           <ul className="space-y-2">
             {overview.agents.map((a) => (
@@ -168,6 +220,11 @@ export default function AdminHub() {
                 <span className="text-navy/50">{a.adminEmail ?? ""}</span>
                 <span className="text-navy/50">
                   {t("hub.agent.lastSeen")}: {fmt(a.lastSeenAt, i18n.language)}
+                </span>
+                <span className="text-navy/50">
+                  {t("hub.agent.watcherSeen")}: {fmt(a.watcherSeenAt, i18n.language)}
+                  {a.watcherVersion ? ` · v${a.watcherVersion}` : ""}
+                  {a.watcherTokenPrefix ? ` · ${a.watcherTokenPrefix}…` : ""}
                 </span>
                 {Object.entries(a.sessions).map(([provider, session]) => (
                   <span
@@ -409,10 +466,26 @@ export default function AdminHub() {
       <Dialog open={!!revealed} onOpenChange={(open) => !open && dispatch(clearRevealedSecret())}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>{revealed?.kind === "apiKey" ? t("hub.secret.apiKeyTitle") : t("hub.secret.webhookTitle")}</DialogTitle>
-            <DialogDescription>{t("hub.secret.warning", { label: revealed?.label ?? "" })}</DialogDescription>
+            <DialogTitle>
+              {revealed?.kind === "apiKey"
+                ? t("hub.secret.apiKeyTitle")
+                : revealed?.kind === "watcherToken"
+                  ? t("hub.secret.watcherTitle")
+                  : t("hub.secret.webhookTitle")}
+            </DialogTitle>
+            <DialogDescription>
+              {revealed?.kind === "watcherToken"
+                ? t("hub.secret.watcherWarning", { label: revealed?.label ?? "" })
+                : t("hub.secret.warning", { label: revealed?.label ?? "" })}
+            </DialogDescription>
           </DialogHeader>
           <code className="block break-all border border-navy/10 bg-stone p-3 text-xs text-navy">{revealed?.value}</code>
+          {revealed?.kind === "watcherToken" && (
+            <div className="space-y-1 text-xs text-navy/60">
+              <p>{t("hub.secret.watcherInstall")}</p>
+              <code className="block break-all border border-navy/10 bg-stone p-2 text-navy">{WATCHER_INSTALL}</code>
+            </div>
+          )}
           <DialogFooter>
             <Button type="button" variant="outline" onClick={() => void copySecret()}>
               <Copy className="h-4 w-4" />

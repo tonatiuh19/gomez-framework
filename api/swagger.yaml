@@ -817,7 +817,12 @@ paths:
   /hub/v1/report-jobs:
     post:
       tags: [Report Hub]
-      summary: Request a fresh provider pull (always queues; scope reports:request)
+      summary: Request a provider pull (scope reports:request)
+      description: |
+        Queues a pull and answers immediately (202) with queuePosition / etaSeconds.
+        Same VIN already queued or being pulled → the request joins that pull (merged: true; no second pull).
+        With maxAgeHours, a stored report captured within that window answers at once (200, status completed, reused: true).
+        The result arrives by webhook (report.ready / report_job.failed) or via GET /hub/v1/report-jobs/{jobId}?wait=25.
       security: [{ hubApiKey: [] }]
       parameters:
         - in: header
@@ -831,8 +836,13 @@ paths:
           application/json:
             schema: { $ref: "#/components/schemas/HubCreateJobRequest" }
       responses:
+        "200":
+          description: Answered from a recent stored report (maxAgeHours) — status completed, reused true
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/HubJob" }
         "202":
-          description: Queued (or idempotent replay, header Idempotent-Replayed true)
+          description: Queued or merged (or idempotent replay, header Idempotent-Replayed true)
           content:
             application/json:
               schema: { $ref: "#/components/schemas/HubJob" }
@@ -871,6 +881,11 @@ paths:
       tags: [Report Hub]
       summary: Job status (scope reports:read)
       security: [{ hubApiKey: [] }]
+      parameters:
+        - in: query
+          name: wait
+          schema: { type: integer, minimum: 0, maximum: 25, default: 0 }
+          description: Hold the request up to N seconds and return as soon as the job is completed / failed / cancelled / expired. Repeat until done.
       responses:
         "200":
           description: OK
@@ -886,6 +901,22 @@ paths:
         "200": { description: Cancelled }
         "404": { $ref: "#/components/responses/HubError" }
         "409": { $ref: "#/components/responses/HubError" }
+
+  /hub/v1/agent/poll:
+    get:
+      tags: [Report Hub]
+      summary: Mac watcher poll — should a Claude run start now? (watcher token gmza_…, not an app key)
+      description: Heartbeat for the watcher; never returns report data. Logged-out providers pause their queue (re-checked every 30 min).
+      parameters:
+        - { in: header, name: Authorization, required: true, schema: { type: string, example: "Bearer gmza_…" } }
+        - { in: header, name: X-Watcher-Version, schema: { type: string } }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/HubAgentPollResponse" }
+        "401": { $ref: "#/components/responses/HubError" }
 
   /hub/v1/reports:
     get:
@@ -934,7 +965,7 @@ paths:
   /admin/hub/overview:
     get:
       tags: [Report Hub Admin]
-      summary: Apps, keys (prefix only), agents, 30-day job counts
+      summary: Apps, keys (prefix only), agents (Claude + watcher heartbeat), 30-day job counts, queue snapshot and health alerts
       responses: { "200": { description: OK }, "403": { description: Not a platform owner } }
   /admin/hub/consumers:
     post:
@@ -1029,6 +1060,24 @@ paths:
       summary: Read a stored report (audited)
       parameters: [{ in: path, name: id, required: true, schema: { type: string } }]
       responses: { "200": { description: OK }, "404": { description: Not found } }
+  /admin/hub/agents/{agentId}/watcher-token:
+    post:
+      tags: [Report Hub Admin]
+      summary: Issue / rotate the Mac watcher token (gmza_…, shown once; previous tokens revoked)
+      parameters: [{ in: path, name: agentId, required: true, schema: { type: string, example: cesar-mac } }]
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  agentId: { type: string }
+                  token: { type: string }
+                  prefix: { type: string }
+        "400": { description: Invalid agentId }
+        "403": { description: Not a platform owner }
   /admin/hub/agent-access/{adminId}:
     put:
       tags: [Report Hub Admin]
@@ -1073,6 +1122,7 @@ components:
         currentOdometer: { type: integer, description: "Odometer at check-in; enables milesSinceLastTest" }
         priority: { type: integer, minimum: 1, maximum: 9, default: 5, description: "1 = highest" }
         callbackUrl: { type: string, description: "https URL; overrides the app webhook for this job" }
+        maxAgeHours: { type: integer, minimum: 1, maximum: 720, description: "Accept a stored report of this VIN captured within N hours (answers immediately when one exists)" }
     HubJob:
       type: object
       properties:
@@ -1096,6 +1146,20 @@ components:
         claimedAt: { type: string, format: date-time, nullable: true }
         completedAt: { type: string, format: date-time, nullable: true }
         deadlineAt: { type: string, format: date-time }
+        queuePosition: { type: integer, nullable: true, description: "0 = being pulled now, 1 = next; null when not waiting" }
+        etaSeconds: { type: integer, nullable: true, description: "Estimated seconds until ready; null when not waiting" }
+        merged: { type: boolean, description: "Joined an in-flight pull of the same VIN" }
+        reused: { type: boolean, description: "Answered from a recent stored report (maxAgeHours)" }
+    HubAgentPollResponse:
+      type: object
+      properties:
+        agentId: { type: string }
+        pending: { type: object, additionalProperties: { type: integer } }
+        total: { type: integer }
+        paused: { type: object, additionalProperties: { type: boolean } }
+        run: { type: boolean, description: "true → start a Claude run now" }
+        reason: { type: string, enum: [jobs_waiting, queue_empty, paused_login_required, recheck_login] }
+        serverTime: { type: string, format: date-time }
     HubVehicleSignals:
       type: object
       description: Deterministic flags computed by the hub from inspection rows
@@ -1201,5 +1265,5 @@ components:
               agentOnline: { type: boolean }
               agentLastSeenAt: { type: string, format: date-time, nullable: true }
               session: { type: string, enum: [ok, login_required, unknown] }
-              queueDepth: { type: integer }
+              queueDepth: { type: integer, description: "Queued or claimed jobs in the same environment as the calling key (live or test)." }
               oldestQueuedAt: { type: string, format: date-time, nullable: true }

@@ -160,12 +160,19 @@ describe.runIf(runDb)("Report Hub — full flow (DB, HUB_DB_TESTS=1)", () => {
       );
       await pool.execute(`DELETE FROM hub_consumers WHERE slug IN (?,?)`, [slug, `${slug}-b`]);
       await pool.execute(`DELETE FROM hub_agents WHERE agent_id = ?`, [agentId]);
+      await pool.execute(`DELETE FROM hub_agent_tokens WHERE agent_id = ?`, [agentId]);
       await pool.end();
     }
   });
 
+  let odo = 900_000 + Math.floor(Math.random() * 90_000);
+  /** Each test job gets its own odometer so it never merges with real queued jobs of the same VIN. */
   const newJob = (key: string, body: Record<string, unknown>, idem: string = crypto.randomUUID()) =>
-    request(app).post("/api/hub/v1/report-jobs").set("Authorization", `Bearer ${key}`).set("Idempotency-Key", idem).send(body);
+    request(app)
+      .post("/api/hub/v1/report-jobs")
+      .set("Authorization", `Bearer ${key}`)
+      .set("Idempotency-Key", idem)
+      .send({ currentOdometer: odo++, ...body });
 
   it("validates job requests", async () => {
     expect((await newJob(liveKey, { provider: "autocheck", vin: "INVALIDVIN123XXXX" })).status).toBe(422);
@@ -179,13 +186,14 @@ describe.runIf(runDb)("Report Hub — full flow (DB, HUB_DB_TESTS=1)", () => {
 
   it("is idempotent and detects key reuse with a different body", async () => {
     const idem = `vitest-${crypto.randomUUID()}`;
-    const a = await newJob(liveKey, { provider: "autocheck", vin: RAV4_VIN, externalRef: "vitest:idem" }, idem);
+    const body = { provider: "autocheck", vin: RAV4_VIN, externalRef: "vitest:idem", currentOdometer: 777_000 };
+    const a = await newJob(liveKey, body, idem);
     expect(a.status).toBe(202);
-    const b = await newJob(liveKey, { provider: "autocheck", vin: RAV4_VIN, externalRef: "vitest:idem" }, idem);
+    const b = await newJob(liveKey, body, idem);
     expect(b.status).toBe(202);
     expect(b.body.jobId).toBe(a.body.jobId);
     expect(b.headers["idempotent-replayed"]).toBe("true");
-    const c = await newJob(liveKey, { provider: "autocheck", vin: RAV4_VIN, externalRef: "vitest:other" }, idem);
+    const c = await newJob(liveKey, { ...body, externalRef: "vitest:other" }, idem);
     expect(c.status).toBe(409);
     const del = await request(app).delete(`/api/hub/v1/report-jobs/${a.body.jobId}`).set("Authorization", `Bearer ${liveKey}`);
     expect(del.status).toBe(200);
@@ -275,18 +283,32 @@ describe.runIf(runDb)("Report Hub — full flow (DB, HUB_DB_TESTS=1)", () => {
     expect(job.body).toMatchObject({ status: "failed", errorCode: "identity_mismatch" });
   });
 
-  it("does not auto-retry session errors and marks the session", async () => {
+  it("parks the job on a session error (no attempt used), pauses the provider, resumes after an ok check-in", async () => {
     const created = await newJob(liveKey, { provider: "autocheck", vin: RAV4_VIN, externalRef: "vitest:login", priority: 1 });
     const claim = await callTool("hub_jobs_claim", { agentId, provider: "autocheck" });
+    expect(claim.body.result.jobId).toBe(created.body.jobId);
     const res = await callTool("hub_jobs_fail", {
       jobId: created.body.jobId,
       leaseToken: claim.body.result.leaseToken,
       code: "login_required",
       message: "AutoCheck asked to sign in",
     });
-    expect(res.body.result.status).toBe("failed");
+    expect(res.body.result.status).toBe("queued");
+    const job = await request(app).get(`/api/hub/v1/report-jobs/${created.body.jobId}`).set("Authorization", `Bearer ${liveKey}`);
+    expect(job.body).toMatchObject({ status: "queued", attempts: 0, errorCode: "login_required" });
     const status = await request(app).get("/api/hub/v1/status").set("Authorization", `Bearer ${liveKey}`);
     expect(status.body.providers.autocheck.session).toBe("login_required");
+    // Paused: nothing can be claimed for AutoCheck until the Mac reports it is logged in.
+    const paused = await callTool("hub_jobs_claim", { agentId, provider: "autocheck" });
+    expect(paused.body.result.empty).toBe(true);
+    expect(paused.body.result.paused).toContain("autocheck");
+
+    await callTool("hub_agent_checkin", { agentId, sessions: { autocheck: "ok" } });
+    const resumed = await callTool("hub_jobs_claim", { agentId, provider: "autocheck" });
+    expect(resumed.body.result.jobId).toBe(created.body.jobId);
+    expect(resumed.body.result.attempt).toBe(1);
+    await callTool("hub_jobs_release", { jobId: created.body.jobId, leaseToken: resumed.body.result.leaseToken });
+    await request(app).delete(`/api/hub/v1/report-jobs/${created.body.jobId}`).set("Authorization", `Bearer ${liveKey}`);
   });
 
   it("re-queues retryable failures, release does not burn an attempt, and admin manual entry works", async () => {
@@ -307,15 +329,97 @@ describe.runIf(runDb)("Report Hub — full flow (DB, HUB_DB_TESTS=1)", () => {
     expect(rep.body.source).toBe("manual_entry");
   });
 
-  it("keeps test-environment jobs out of the live agent queue", async () => {
+  it("pulls test-environment jobs too, after live jobs of the same priority", async () => {
     const tk = await request(app).post(`/api/admin/hub/consumers/${consumerId}/keys`).set(admin()).send({ environment: "test" });
-    const created = await newJob(tk.body.key, { provider: "autocheck", vin: RAV4_VIN, externalRef: "vitest:test-env", priority: 1 });
-    expect(created.body.environment).toBe("test");
-    const claim = await callTool("hub_jobs_claim", { agentId, provider: "autocheck" });
-    expect(claim.body.result.jobId).not.toBe(created.body.jobId);
-    if (claim.body.result.leaseToken) {
-      await callTool("hub_jobs_release", { jobId: claim.body.result.jobId, leaseToken: claim.body.result.leaseToken });
+    const testJob = await newJob(tk.body.key, { provider: "autocheck", vin: RAV4_VIN, externalRef: "vitest:test-env", priority: 1 });
+    const liveJob = await newJob(liveKey, { provider: "autocheck", vin: RAV4_VIN, externalRef: "vitest:live-first", priority: 1 });
+    expect(testJob.body.environment).toBe("test");
+    const first = await callTool("hub_jobs_claim", { agentId, provider: "autocheck" });
+    expect(first.body.result.jobId).toBe(liveJob.body.jobId);
+    const second = await callTool("hub_jobs_claim", { agentId, provider: "autocheck" });
+    expect(second.body.result.jobId).toBe(testJob.body.jobId);
+    for (const c of [first, second]) {
+      await callTool("hub_jobs_release", { jobId: c.body.result.jobId, leaseToken: c.body.result.leaseToken });
     }
+    await request(app).delete(`/api/hub/v1/report-jobs/${testJob.body.jobId}`).set("Authorization", `Bearer ${tk.body.key}`);
+    await request(app).delete(`/api/hub/v1/report-jobs/${liveJob.body.jobId}`).set("Authorization", `Bearer ${liveKey}`);
+  });
+
+  it("merges a second request for the same VIN into the in-flight pull and settles both", async () => {
+    const params = { provider: "autocheck", vin: RAV4_VIN, priority: 1, currentOdometer: 777_001 };
+    const leader = await newJob(liveKey, { ...params, externalRef: "vitest:leader" });
+    const follower = await newJob(liveKey, { ...params, externalRef: "vitest:follower" });
+    expect(leader.body.merged).toBe(false);
+    expect(follower.status).toBe(202);
+    expect(follower.body.merged).toBe(true);
+    expect(follower.body.queuePosition).toBe(leader.body.queuePosition);
+    expect(follower.body.etaSeconds).toBeGreaterThan(0);
+
+    const claim = await callTool("hub_jobs_claim", { agentId, provider: "autocheck" });
+    expect(claim.body.result.jobId).toBe(leader.body.jobId); // followers are never claimed
+    const done = await callTool("hub_jobs_complete", { jobId: leader.body.jobId, leaseToken: claim.body.result.leaseToken, data: RAV4_DATA });
+    expect(done.body.ok).toBe(true);
+    const f = await request(app).get(`/api/hub/v1/report-jobs/${follower.body.jobId}`).set("Authorization", `Bearer ${liveKey}`);
+    expect(f.body).toMatchObject({ status: "completed", reportId: done.body.result.reportId, merged: true });
+    const rep = await request(app).get(`/api/hub/v1/reports/${done.body.result.reportId}`).set("Authorization", `Bearer ${liveKey}`);
+    expect(rep.status).toBe(200);
+  });
+
+  it("promotes a follower when the leader is cancelled", async () => {
+    const params = { provider: "autocheck", vin: RAV4_VIN, priority: 1, currentOdometer: 777_002 };
+    const leader = await newJob(liveKey, { ...params, externalRef: "vitest:leader2" });
+    const follower = await newJob(liveKey, { ...params, externalRef: "vitest:follower2" });
+    expect(follower.body.merged).toBe(true);
+    await request(app).delete(`/api/hub/v1/report-jobs/${leader.body.jobId}`).set("Authorization", `Bearer ${liveKey}`);
+    const claim = await callTool("hub_jobs_claim", { agentId, provider: "autocheck" });
+    expect(claim.body.result.jobId).toBe(follower.body.jobId);
+    await callTool("hub_jobs_release", { jobId: follower.body.jobId, leaseToken: claim.body.result.leaseToken });
+    await request(app).delete(`/api/hub/v1/report-jobs/${follower.body.jobId}`).set("Authorization", `Bearer ${liveKey}`);
+  });
+
+  it("answers from a recent stored report with maxAgeHours", async () => {
+    const reused = await newJob(liveKey, { provider: "autocheck", vin: RAV4_VIN, externalRef: "vitest:reuse", maxAgeHours: 1 });
+    expect(reused.status).toBe(200);
+    expect(reused.body).toMatchObject({ status: "completed", reused: true, queuePosition: null });
+    expect(reused.body.reportId).toBeTruthy();
+    const rep = await request(app).get(`/api/hub/v1/reports/${reused.body.reportId}`).set("Authorization", `Bearer ${liveKey}`);
+    expect(rep.status).toBe(200);
+  });
+
+  it("wait mode holds the request and reports queue position + ETA", async () => {
+    const created = await newJob(liveKey, { provider: "autocheck", vin: RAV4_VIN, externalRef: "vitest:wait", priority: 1 });
+    expect(created.body.queuePosition).toBeGreaterThanOrEqual(1);
+    const t0 = Date.now();
+    const res = await request(app).get(`/api/hub/v1/report-jobs/${created.body.jobId}?wait=2`).set("Authorization", `Bearer ${liveKey}`);
+    expect(Date.now() - t0).toBeGreaterThanOrEqual(1800);
+    expect(res.body.status).toBe("queued");
+    expect(res.body.etaSeconds).toBeGreaterThan(0);
+    await request(app).delete(`/api/hub/v1/report-jobs/${created.body.jobId}`).set("Authorization", `Bearer ${liveKey}`);
+  });
+
+  it("watcher token: poll says run when jobs wait, is a heartbeat, and cannot act as admin or MCP", async () => {
+    const issued = await request(app).post(`/api/admin/hub/agents/${agentId}/watcher-token`).set(admin());
+    expect(issued.status).toBe(201);
+    const token = issued.body.token as string;
+    expect(token).toMatch(/^gmza_[0-9A-Za-z]{40}$/);
+    const created = await newJob(liveKey, { provider: "autocheck", vin: RAV4_VIN, externalRef: "vitest:poll", priority: 1 });
+    const poll = await request(app).get("/api/hub/v1/agent/poll").set("Authorization", `Bearer ${token}`).set("X-Watcher-Version", "test");
+    expect(poll.status).toBe(200);
+    expect(poll.body).toMatchObject({ agentId, run: true, reason: "jobs_waiting" });
+    expect(poll.body.pending.autocheck).toBeGreaterThanOrEqual(1);
+    expect((await request(app).get("/api/hub/v1/agent/poll").set("Authorization", `Bearer gmza_${"B".repeat(40)}`)).status).toBe(401);
+    expect((await request(app).get("/api/admin/hub/overview").set("Authorization", `Bearer ${token}`)).status).toBe(401);
+    expect((await request(app).get("/api/hub/v1/status").set("Authorization", `Bearer ${token}`)).status).toBe(401);
+    const overview = await request(app).get("/api/admin/hub/overview").set(admin());
+    const me = overview.body.agents.find((a: { agentId: string }) => a.agentId === agentId);
+    expect(me.watcherSeenAt).toBeTruthy();
+    expect(me.watcherVersion).toBe("test");
+    expect(Array.isArray(overview.body.alerts)).toBe(true);
+    expect(overview.body.queue.queued).toBeGreaterThanOrEqual(1);
+    // Rotating revokes the old token.
+    await request(app).post(`/api/admin/hub/agents/${agentId}/watcher-token`).set(admin());
+    expect((await request(app).get("/api/hub/v1/agent/poll").set("Authorization", `Bearer ${token}`)).status).toBe(401);
+    await request(app).delete(`/api/hub/v1/report-jobs/${created.body.jobId}`).set("Authorization", `Bearer ${liveKey}`);
   });
 
   it("revoked keys stop working immediately", async () => {

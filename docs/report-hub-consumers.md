@@ -20,18 +20,30 @@ Content-Type: application/json
 { "provider": "autocheck", "vin": "2T3BF4DV1BW085448", "externalRef": "visit:1234", "currentOdometer": 196000 }
 ```
 
-→ `202 { jobId, status: "queued", deadlineAt, … }`
+→ `202 { jobId, status: "queued", queuePosition: 2, etaSeconds: 330, merged: false, reused: false, deadlineAt, … }`
 
-- **Every call queues a fresh pull.** To show what's already stored without a new pull, use `GET /api/hub/v1/reports?provider=autocheck&vin=…`.
-- **Reuse the same `Idempotency-Key` when retrying a network failure.** That prevents duplicate pulls.
-- **Pulls only run when someone tells Claude on the Mac to process the queue.** Show "AutoCheck pending" in the UI, never a spinner that blocks check-in.
+The call answers in milliseconds; the report itself takes minutes (Claude pulls it in Chrome on the Mac).
+
+| Situation | Typical wait |
+|---|---|
+| Queue empty, Mac on, AutoCheck logged in | 1–4 min |
+| Jobs ahead | ~2 min more per job ahead (`queuePosition`, `etaSeconds`) |
+| Same VIN already queued or being pulled | joins that pull (`merged: true`) — no second pull |
+| AutoCheck logged out | job waits (not failed) until someone logs in; `GET /status` shows `session: login_required` |
+| Mac off | waits up to the 24 h deadline, then `report_job.expired` |
+
+- **Show progress, never block the user:** "Pulling AutoCheck report, about {etaSeconds/60} min". Update when the webhook arrives.
+- **Need it right away?** Send `"maxAgeHours": 24` (1–720). If the hub already pulled this VIN within that window, the call returns `200 { status: "completed", reused: true, reportId }` immediately. Otherwise it queues a fresh pull as usual.
+- **Urgent request?** `"priority": 1` (1 = highest, default 5). Bursts from one app are interleaved with other apps' requests, so a batch never blocks someone else's single request.
+- **Reuse the same `Idempotency-Key` when retrying a network failure.** That prevents duplicate jobs.
+- To show what's already stored without any job, use `GET /api/hub/v1/reports?provider=autocheck&vin=…`.
 
 ## 3. Get the result
 - **Webhook (preferred):** `report.ready`, `report_job.failed`, `report_job.expired` or `report_job.cancelled`.
   - The payload carries only ids. Fetch the data with your key from `GET /api/hub/v1/reports/{reportId}`.
   - Deduplicate by event `id`.
   - Answer 2xx within 8 seconds. Failed deliveries are retried at 1 min, 5 min, 30 min, 2 h, 6 h and 12 h.
-- **Polling (fallback):** `GET /api/hub/v1/report-jobs/{jobId}`.
+- **Wait mode (no webhook):** `GET /api/hub/v1/report-jobs/{jobId}?wait=25` holds the request up to 25 s and returns as soon as the job finishes. Call it again while `status` is `queued` or `claimed`.
 
 Verifying the webhook (Node):
 

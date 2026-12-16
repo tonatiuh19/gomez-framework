@@ -618,6 +618,11 @@ export interface HubCreateJobRequest {
   currentOdometer?: number;
   priority?: number;
   callbackUrl?: string;
+  /**
+   * Accept a stored report of this VIN captured within the last N hours (1–720).
+   * When one exists the job is answered immediately (status "completed", reused: true).
+   */
+  maxAgeHours?: number;
 }
 
 export interface HubJob {
@@ -638,6 +643,14 @@ export interface HubJob {
   claimedAt: string | null;
   completedAt: string | null;
   deadlineAt: string | null;
+  /** 1 = next to be pulled. null when the job is not waiting. */
+  queuePosition: number | null;
+  /** Estimated seconds until the report is ready. null when not waiting. */
+  etaSeconds: number | null;
+  /** True when this request joined an in-flight pull of the same VIN. */
+  merged: boolean;
+  /** True when answered from a recent stored report (maxAgeHours). */
+  reused: boolean;
 }
 
 export interface HubInspection {
@@ -742,9 +755,47 @@ export interface HubAgentDto {
   agentId: string;
   adminEmail: string | null;
   online: boolean;
+  /** Last time Claude itself checked in (MCP). */
   lastSeenAt: string | null;
   sessions: Record<string, string>;
   appVersion: string | null;
+  /** Last poll from the Mac watcher (launchd script). */
+  watcherSeenAt: string | null;
+  watcherVersion: string | null;
+  /** Active watcher token prefix, if one was issued. */
+  watcherTokenPrefix: string | null;
+}
+
+export interface HubAlert {
+  level: "warning" | "critical";
+  code: string;
+  message: string;
+}
+
+export interface HubQueueSnapshot {
+  queued: number;
+  running: number;
+  oldestQueuedAt: string | null;
+  avgPullSeconds: number | null;
+}
+
+export interface HubAgentTokenResponse {
+  agentId: string;
+  /** Shown once. */
+  token: string;
+  prefix: string;
+}
+
+/** GET /api/hub/v1/agent/poll (watcher token) */
+export interface HubAgentPollResponse {
+  agentId: string;
+  pending: Record<string, number>;
+  total: number;
+  paused: Record<string, boolean>;
+  /** true → start a Claude run now. */
+  run: boolean;
+  reason: string;
+  serverTime: string;
 }
 
 export interface HubAdminOverviewResponse {
@@ -754,6 +805,8 @@ export interface HubAdminOverviewResponse {
   agents: HubAgentDto[];
   jobCounts30d: Partial<Record<HubJobStatus, number>>;
   deadWebhooks7d: number;
+  alerts: HubAlert[];
+  queue: HubQueueSnapshot;
 }
 
 export interface HubAdminJob extends HubJob {

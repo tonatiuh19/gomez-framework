@@ -1,0 +1,90 @@
+#!/usr/bin/env bash
+# Installs the Gomez Report Hub watcher on this Mac (runs at login, restarts if it stops).
+# Usage: bash install.sh            (asks for the watcher token)
+#        bash install.sh --test     (one foreground Claude run, to check permissions)
+set -euo pipefail
+
+SRC="$(cd "$(dirname "$0")" && pwd)"
+HOME_DIR="$HOME/.gomez-hub-watcher"
+LABEL="com.gomez.hub-watcher"
+PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
+HUB_URL="${HUB_URL:-https://www.go-mez.com}"
+
+mkdir -p "$HOME_DIR" "$HOME/Library/LaunchAgents"
+chmod 700 "$HOME_DIR"
+# Files next to this script (repo checkout) or downloaded from the hub (curl install).
+for f in hub-watcher.sh prompt.md; do
+  if [ -f "$SRC/$f" ]; then cp "$SRC/$f" "$HOME_DIR/$f"
+  else curl -fsSL --max-time 30 "$HUB_URL/hub-watcher/$f" -o "$HOME_DIR/$f"
+  fi
+done
+chmod 755 "$HOME_DIR/hub-watcher.sh"
+
+if [ "${1:-}" = "--test" ]; then
+  # shellcheck disable=SC1091
+  . "$HOME_DIR/config"
+  echo "Running one Claude pass in the foreground…"
+  "$CLAUDE_BIN" -p "$(cat "$HOME_DIR/prompt.md")" ${CLAUDE_EXTRA_ARGS:---chrome} \
+    --allowedTools "mcp__claude_ai_Gomez_Framework" "mcp__claude-in-chrome" --output-format text
+  exit $?
+fi
+
+CLAUDE_BIN="$(command -v claude || true)"
+for c in "$HOME/.local/bin/claude" "$HOME/.claude/local/claude" /opt/homebrew/bin/claude /usr/local/bin/claude; do
+  [ -z "$CLAUDE_BIN" ] && [ -x "$c" ] && CLAUDE_BIN="$c"
+done
+if [ -z "$CLAUDE_BIN" ]; then
+  echo "Claude Code is not installed. Install it first:  curl -fsSL https://claude.ai/install.sh | bash"
+  echo "Then run:  claude   (sign in with your Claude account once), and run this installer again."
+  exit 1
+fi
+
+if [ -f "$HOME_DIR/config" ] && grep -q '^WATCHER_TOKEN=gmza_' "$HOME_DIR/config" && [ "${1:-}" != "--new-token" ]; then
+  echo "Keeping the existing watcher token (use --new-token to replace it)."
+  TOKEN="$(sed -n 's/^WATCHER_TOKEN=//p' "$HOME_DIR/config")"
+else
+  printf "Paste the watcher token (gmza_…, input hidden): "
+  read -rs TOKEN; echo
+fi
+if ! printf '%s' "$TOKEN" | grep -Eq '^gmza_[0-9A-Za-z]{40}$'; then echo "That is not a watcher token."; exit 1; fi
+
+echo "Checking the token with the hub…"
+if ! curl -fsS --max-time 20 -H "Authorization: Bearer $TOKEN" "$HUB_URL/api/hub/v1/agent/poll" >/dev/null; then
+  echo "The hub rejected the token or is unreachable."; exit 1
+fi
+
+umask 077
+cat > "$HOME_DIR/config" <<CFG
+HUB_URL=$HUB_URL
+WATCHER_TOKEN=$TOKEN
+CLAUDE_BIN=$CLAUDE_BIN
+POLL_SECONDS=20
+MAX_RUN_MINUTES=45
+CLAUDE_EXTRA_ARGS=--chrome
+CFG
+
+cat > "$PLIST" <<PL
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>$LABEL</string>
+  <key>ProgramArguments</key><array><string>/bin/bash</string><string>$HOME_DIR/hub-watcher.sh</string></array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>30</integer>
+  <key>ProcessType</key><string>Background</string>
+  <key>EnvironmentVariables</key>
+  <dict><key>PATH</key><string>$(dirname "$CLAUDE_BIN"):/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string></dict>
+  <key>StandardOutPath</key><string>$HOME_DIR/launchd.out</string>
+  <key>StandardErrorPath</key><string>$HOME_DIR/launchd.err</string>
+</dict>
+</plist>
+PL
+
+launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
+launchctl bootstrap "gui/$(id -u)" "$PLIST"
+launchctl enable "gui/$(id -u)/$LABEL"
+echo "Installed. The watcher runs now and at every login."
+echo "Log:    tail -f $HOME_DIR/watcher.log"
+echo "Test:   bash $0 --test   (one Claude pass in front of you)"

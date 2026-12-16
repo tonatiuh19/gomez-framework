@@ -8,11 +8,12 @@ import type {
   HubCreateConsumerResponse,
   HubCreateKeyRequest,
   HubCreateKeyResponse,
+  HubAgentTokenResponse,
 } from "@shared/api";
 
 /** A secret the server shows exactly once (API key or webhook secret). */
 export interface HubRevealedSecret {
-  kind: "apiKey" | "webhookSecret";
+  kind: "apiKey" | "webhookSecret" | "watcherToken";
   label: string;
   value: string;
 }
@@ -127,6 +128,20 @@ export const rotateHubWebhookSecret = createAsyncThunk<{ webhookSecret: string; 
   },
 );
 
+/** Issue / rotate the Mac watcher token (shown once; the previous one stops working). */
+export const createHubWatcherToken = createAsyncThunk<HubAgentTokenResponse, string, { rejectValue: string }>(
+  "hub/createWatcherToken",
+  async (agentId, { rejectWithValue, dispatch }) => {
+    try {
+      const { data } = await api.post<HubAgentTokenResponse>(`/admin/hub/agents/${encodeURIComponent(agentId)}/watcher-token`);
+      void dispatch(fetchHubOverview());
+      return data;
+    } catch (e) {
+      return rejectWithValue(formatAxiosError(e, "Could not create the watcher token"));
+    }
+  },
+);
+
 export const retryHubJob = createAsyncThunk<void, string, { rejectValue: string }>(
   "hub/retryJob",
   async (jobId, { rejectWithValue, dispatch }) => {
@@ -194,8 +209,20 @@ const hubSlice = createSlice({
       })
       .addCase(rotateHubWebhookSecret.fulfilled, (s, a) => {
         s.revealed = { kind: "webhookSecret", label: a.payload.appName, value: a.payload.webhookSecret };
+      })
+      .addCase(createHubWatcherToken.fulfilled, (s, a) => {
+        s.revealed = { kind: "watcherToken", label: a.payload.agentId, value: a.payload.token };
       });
-    const mutations = [createHubConsumer, updateHubConsumer, createHubKey, revokeHubKey, rotateHubWebhookSecret, retryHubJob, cancelHubJob] as const;
+    const mutations = [
+      createHubConsumer,
+      updateHubConsumer,
+      createHubKey,
+      revokeHubKey,
+      rotateHubWebhookSecret,
+      createHubWatcherToken,
+      retryHubJob,
+      cancelHubJob,
+    ] as const;
     for (const thunk of mutations) {
       b.addCase(thunk.pending, (s) => {
         s.mutating = true;

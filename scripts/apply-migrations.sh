@@ -45,6 +45,7 @@ run_migration "database/migrations/20260921_170100_crm_docs_reminders_mcp.sql"
 run_migration "database/migrations/20260921_185400_seed_cesar_platform_owner.sql"
 run_migration "database/migrations/20261007_170000_contacts_conversations_whatsapp.sql"
 run_migration "database/migrations/20261215_120000_report_hub.sql"
+run_migration "database/migrations/20261216_120000_hub_queue_v2.sql"
 
 echo ""
 echo "🔍 Verifying system_settings + discovery + CRM + Conversations ..."
