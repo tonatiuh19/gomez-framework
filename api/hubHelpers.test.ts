@@ -6,6 +6,7 @@
 import crypto from "node:crypto";
 import { describe, expect, it } from "vitest";
 import {
+  hubComputeAutoCheckFlags,
   hubComputeVehicleSignals,
   hubDecrypt,
   hubEncrypt,
@@ -349,5 +350,84 @@ describe("hub queue v2 helpers", () => {
     expect(codes({ oldestQueuedMinutes: 45 })).toContain("queue_stuck");
     expect(codes({ failed24h: 4, finished24h: 10 })).toContain("high_failure_rate");
     expect(codes({ configured: false })).toContain("not_configured");
+  });
+});
+
+
+describe("hubComputeAutoCheckFlags (real RAV4 pull, 2026-12-16)", () => {
+  const v0 = {
+    vin: "2T3BF4DV1BW085448",
+    sections: {
+      "Report Header": { Description: "SUV 4D (2.5L I4 SEFI Gasoline)", "Vehicle Use": "Rental" },
+      "AutoCheck Score": { Score: "63", "Similar vehicles range": "61 and 79" },
+      "Vehicle History at a Glance": {
+        "State Title Brand": "Clean",
+        "Accident / Damage": "No Accidents or Damage Reported",
+        "Open Recall Check": "No Open Recalls",
+        "Odometer Check": "No Issue (Last reported odometer: 194,826 (10/07/2026))",
+        "Additional History": "Lien Reported",
+        "Buyback Protection": "This vehicle is eligible for Buyback Protection",
+      },
+      "Accident & Damage": { "Airbag Deployed": "No", "Structural Damage": "No" },
+    },
+  };
+  const expected = {
+    score: 63,
+    scoreRange: { low: 61, high: 79 },
+    titleBrandClean: true,
+    lienReported: true,
+    rentalUse: true,
+    accidentReported: false,
+    structuralDamage: false,
+    airbagDeployed: false,
+    openRecall: false,
+    odometerIssue: false,
+    buybackEligible: true,
+  };
+
+  it("reads v0-draft sections", () => {
+    expect(hubComputeAutoCheckFlags(v0)).toEqual(expected);
+  });
+
+  it("reads v1 fields and prefers them over sections", () => {
+    const v1 = {
+      vin: v0.vin,
+      vehicle: { vehicleUse: "Rental" },
+      score: { value: 63, rangeLow: 61, rangeHigh: 79 },
+      glance: {
+        titleBrand: "Clean",
+        accidentDamage: "No Accidents or Damage Reported",
+        openRecall: "No Open Recalls",
+        odometerCheck: "No Issue",
+        additionalHistory: "Lien Reported",
+        buybackProtection: "This vehicle is eligible for Buyback Protection",
+      },
+      damage: { airbagDeployed: "No", structuralDamage: "No" },
+      sections: { "Vehicle History at a Glance": { "State Title Brand": "Salvage" } },
+    };
+    expect(hubComputeAutoCheckFlags(v1)).toEqual(expected);
+  });
+
+  it("detects problems and leaves unknowns null", () => {
+    const f = hubComputeAutoCheckFlags({
+      vin: "x",
+      glance: { titleBrand: "Salvage", accidentDamage: "1 Accident Reported", openRecall: "1 Open Recall", odometerCheck: "Rollback reported" },
+      damage: { structuralDamage: "Yes", airbagDeployed: "Yes" },
+      events: [{ details: "Registration Event/Renewal" }],
+    });
+    expect(f).toMatchObject({
+      titleBrandClean: false,
+      accidentReported: true,
+      openRecall: true,
+      odometerIssue: true,
+      structuralDamage: true,
+      airbagDeployed: true,
+      lienReported: false,
+      rentalUse: null,
+      score: null,
+      scoreRange: null,
+      buybackEligible: null,
+    });
+    expect(hubComputeAutoCheckFlags(null).titleBrandClean).toBeNull();
   });
 });

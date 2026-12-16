@@ -79,7 +79,11 @@ const RAV4_VIN = "2T3BF4DV1BW085448";
 const RAV4_DATA = {
   vin: RAV4_VIN,
   pulledAt: "2026-12-15T15:37:00Z",
-  vehicle: { year: 2011, make: "TOYOTA", model: "RAV4" },
+  vehicle: { year: 2011, make: "TOYOTA", model: "RAV4", description: "SUV 4D (2.5L I4 SEFI Gasoline)", vehicleUse: "Rental" },
+  score: { value: 63, rangeLow: 61, rangeHigh: 79 },
+  glance: { titleBrand: "Clean", accidentDamage: "No Accidents or Damage Reported", additionalHistory: "Lien Reported" },
+  damage: { structuralDamage: "No", airbagDeployed: "No" },
+  events: [{ date: "10/14/2010", location: "SOUTH SAN FRANCISCO, CA", odometer: null, source: "Motor Vehicle Dept.", details: "Title(Lien Reported)" }],
   inspections: [
     { date: "10/07/2026", odometer: "194,826", result: "Passed" },
     { date: "10/02/2026", odometer: "194,730", result: "Failed" },
@@ -249,6 +253,10 @@ describe.runIf(runDb)("Report Hub — full flow (DB, HUB_DB_TESTS=1)", () => {
     expect(rep.status).toBe(200);
     expect(rep.body.data.inspections[0]).toEqual({ date: "2026-10-07", odometer: 194826, result: "pass" });
     expect(rep.body.signals.recentFail).toBe(true);
+    expect(rep.body.schemaVersion).toBe("autocheck.vehicle_history.v1");
+    expect(rep.body.data.events).toHaveLength(1);
+    expect(rep.body.flags).toMatchObject({ score: 63, titleBrandClean: true, lienReported: true, rentalUse: true, accidentReported: false });
+    expect(rep.body.summary.flags).toEqual(rep.body.flags);
 
     // Stored encrypted: the VIN never appears in the raw column.
     const [raw] = await pool.query<RowDataPacket[]>(`SELECT data_enc FROM hub_reports WHERE public_id = ?`, [reportId]);
@@ -302,6 +310,10 @@ describe.runIf(runDb)("Report Hub — full flow (DB, HUB_DB_TESTS=1)", () => {
     const paused = await callTool("hub_jobs_claim", { agentId, provider: "autocheck" });
     expect(paused.body.result.empty).toBe(true);
     expect(paused.body.result.paused).toContain("autocheck");
+    // The list explains that the pause is from the last check-in and how it clears.
+    const listed = await callTool("hub_jobs_list", { provider: "autocheck" });
+    expect(listed.body.result.paused).toContain("autocheck");
+    expect(listed.body.result.pausedNote).toMatch(/hub_agent_checkin/);
 
     await callTool("hub_agent_checkin", { agentId, sessions: { autocheck: "ok" } });
     const resumed = await callTool("hub_jobs_claim", { agentId, provider: "autocheck" });

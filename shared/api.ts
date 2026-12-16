@@ -678,13 +678,67 @@ export interface HubVehicleSignalsDto {
   thresholds: Record<string, number>;
 }
 
-/** autocheck.vehicle_history.v0-draft — locked after the real report path is confirmed. */
+/** Report-level flags the hub derives from the copied text (null = not on the page). */
+export interface HubAutoCheckFlags {
+  score: number | null;
+  scoreRange: { low: number; high: number } | null;
+  titleBrandClean: boolean | null;
+  lienReported: boolean | null;
+  rentalUse: boolean | null;
+  accidentReported: boolean | null;
+  structuralDamage: boolean | null;
+  airbagDeployed: boolean | null;
+  openRecall: boolean | null;
+  odometerIssue: boolean | null;
+  buybackEligible: boolean | null;
+}
+
+export interface HubAutoCheckEvent {
+  date?: string | null;
+  location?: string | null;
+  odometer?: string | number | null;
+  source?: string | null;
+  details?: string | null;
+}
+
+/**
+ * autocheck.vehicle_history.v1 (locked 2026-12-16 from the first real pull).
+ * Superset of v0-draft: v0 reports only carry vin/vehicle/inspections/sections.
+ */
 export interface HubAutoCheckData {
   vin: string;
   pulledAt?: string;
   reportDate?: string | null;
   noRecords?: boolean;
-  vehicle?: { year?: number | string; make?: string; model?: string; trim?: string };
+  vehicle?: {
+    year?: number | string;
+    make?: string;
+    model?: string;
+    /** Only when the page has a field labelled Trim. */
+    trim?: string;
+    description?: string | null;
+    class?: string | null;
+    countryOfAssembly?: string | null;
+    estimatedInService?: string | null;
+    vehicleUse?: string | null;
+    lastReportedOdometer?: string | null;
+  };
+  score?: { value?: number | string | null; rangeLow?: number | string | null; rangeHigh?: number | string | null };
+  glance?: {
+    titleBrand?: string | null;
+    auctionBrand?: string | null;
+    accidentDamage?: string | null;
+    openRecall?: string | null;
+    insuranceLoss?: string | null;
+    odometerCheck?: string | null;
+    cpoStatus?: string | null;
+    serviceRepair?: string | null;
+    additionalHistory?: string | null;
+    buybackProtection?: string | null;
+  };
+  damage?: { airbagDeployed?: string | null; structuralDamage?: string | null; overturned?: string | null; result?: string | null };
+  odometerChecks?: { stateTitle?: string | null; auction?: string | null; calculation?: string | null };
+  events?: HubAutoCheckEvent[];
   inspections: HubInspection[];
   sections?: Record<string, unknown>;
   pageSectionsSeen?: string[];
@@ -701,11 +755,12 @@ export interface HubReportSummary {
   source: "agent_browser" | "manual_entry";
   status: "ready" | "purged";
   purgeAfter: string | null;
-  summary: { noRecords?: boolean; inspectionCount?: number; signals?: HubVehicleSignalsDto };
+  summary: { noRecords?: boolean; inspectionCount?: number; signals?: HubVehicleSignalsDto; flags?: HubAutoCheckFlags };
 }
 
 export interface HubReport extends HubReportSummary {
   signals: HubVehicleSignalsDto | null;
+  flags: HubAutoCheckFlags | null;
   data: HubAutoCheckData | null;
 }
 

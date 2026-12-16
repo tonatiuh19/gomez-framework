@@ -1207,9 +1207,27 @@ components:
         rawResult: { type: string }
         type: { type: string }
         certificate: { type: string, nullable: true }
+    HubAutoCheckFlags:
+      type: object
+      description: Derived by the hub from the copied report text. null = not shown on the page.
+      properties:
+        score: { type: number, nullable: true }
+        scoreRange:
+          type: object
+          nullable: true
+          properties: { low: { type: number }, high: { type: number } }
+        titleBrandClean: { type: boolean, nullable: true }
+        lienReported: { type: boolean, nullable: true }
+        rentalUse: { type: boolean, nullable: true }
+        accidentReported: { type: boolean, nullable: true }
+        structuralDamage: { type: boolean, nullable: true }
+        airbagDeployed: { type: boolean, nullable: true }
+        openRecall: { type: boolean, nullable: true }
+        odometerIssue: { type: boolean, nullable: true }
+        buybackEligible: { type: boolean, nullable: true }
     HubAutoCheckData:
       type: object
-      description: "autocheck.vehicle_history.v0-draft — locked once the real AutoCheck report path is confirmed"
+      description: "autocheck.vehicle_history.v1 (locked 2026-12-16 from the first real pull). Superset of v0-draft: older reports carry only vin, vehicle, inspections and sections."
       required: [vin]
       properties:
         vin: { type: string }
@@ -1218,7 +1236,46 @@ components:
         noRecords: { type: boolean }
         vehicle:
           type: object
-          properties: { year: { type: integer }, make: { type: string }, model: { type: string }, trim: { type: string } }
+          properties:
+            year: { type: integer }
+            make: { type: string }
+            model: { type: string }
+            trim: { type: string, description: Only when the page has a field labelled Trim }
+            description: { type: string, nullable: true }
+            class: { type: string, nullable: true }
+            countryOfAssembly: { type: string, nullable: true }
+            estimatedInService: { type: string, nullable: true }
+            vehicleUse: { type: string, nullable: true }
+            lastReportedOdometer: { type: string, nullable: true }
+        score:
+          type: object
+          properties: { value: { type: number, nullable: true }, rangeLow: { type: number, nullable: true }, rangeHigh: { type: number, nullable: true } }
+        glance:
+          type: object
+          description: Vehicle History at a Glance rows, text as shown
+          properties:
+            titleBrand: { type: string, nullable: true }
+            auctionBrand: { type: string, nullable: true }
+            accidentDamage: { type: string, nullable: true }
+            openRecall: { type: string, nullable: true }
+            insuranceLoss: { type: string, nullable: true }
+            odometerCheck: { type: string, nullable: true }
+            cpoStatus: { type: string, nullable: true }
+            serviceRepair: { type: string, nullable: true }
+            additionalHistory: { type: string, nullable: true }
+            buybackProtection: { type: string, nullable: true }
+        damage:
+          type: object
+          properties: { airbagDeployed: { type: string, nullable: true }, structuralDamage: { type: string, nullable: true }, overturned: { type: string, nullable: true }, result: { type: string, nullable: true } }
+        odometerChecks:
+          type: object
+          properties: { stateTitle: { type: string, nullable: true }, auction: { type: string, nullable: true }, calculation: { type: string, nullable: true } }
+        events:
+          type: array
+          description: Detailed Vehicle History rows, oldest first
+          items:
+            type: object
+            properties: { date: { type: string, nullable: true }, location: { type: string, nullable: true }, odometer: { type: string, nullable: true }, source: { type: string, nullable: true }, details: { type: string, nullable: true } }
         inspections: { type: array, items: { $ref: "#/components/schemas/HubInspection" } }
         sections: { type: object, additionalProperties: true }
         pageSectionsSeen: { type: array, items: { type: string } }
@@ -1241,12 +1298,14 @@ components:
             noRecords: { type: boolean }
             inspectionCount: { type: integer }
             signals: { $ref: "#/components/schemas/HubVehicleSignals" }
+            flags: { $ref: "#/components/schemas/HubAutoCheckFlags" }
     HubReport:
       allOf:
         - $ref: "#/components/schemas/HubReportSummary"
         - type: object
           properties:
             signals: { $ref: "#/components/schemas/HubVehicleSignals" }
+            flags: { $ref: "#/components/schemas/HubAutoCheckFlags" }
             data: { $ref: "#/components/schemas/HubAutoCheckData" }
     HubStatusResponse:
       type: object

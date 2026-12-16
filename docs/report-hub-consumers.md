@@ -63,7 +63,13 @@ export function verifyGomezHub(secret: string, header: string, rawBody: string, 
 ## 4. What you get
 
 `GET /api/hub/v1/reports/{id}` returns:
-- `data`: VIN, vehicle, and `inspections[]` (`{date:"YYYY-MM-DD", odometer|null, result:"pass"|"fail"|"other"}`), plus draft `sections` until the AutoCheck schema is locked.
+- `schemaVersion`: `autocheck.vehicle_history.v1` (locked 2026-12-16). Reports pulled before that say `v0-draft` and only carry `vin`, `vehicle`, `inspections` and `sections`.
+- `data` (text copied exactly as AutoCheck shows it; `null` = not on the page):
+  - `vehicle`: year, make, model, `description` (e.g. "SUV 4D (2.5L I4 SEFI Gasoline)"), class, countryOfAssembly, estimatedInService, vehicleUse, lastReportedOdometer. `trim` only when the page has a Trim field.
+  - `score` `{value, rangeLow, rangeHigh}`, `glance` (the "at a Glance" rows), `damage`, `odometerChecks`
+  - `events[]`: every Detailed Vehicle History row `{date, location, odometer, source, details}`
+  - `inspections[]` (`{date:"YYYY-MM-DD", odometer|null, result:"pass"|"fail"|"other"}`), and leftover `sections`.
+- `flags`: yes/no answers the hub derives from that text (`null` = not shown): `score`, `scoreRange`, `titleBrandClean`, `lienReported`, `rentalUse`, `accidentReported`, `structuralDamage`, `airbagDeployed`, `openRecall`, `odometerIssue`, `buybackEligible`. Also in `summary.flags`.
 - `signals`: flags the hub computes from that data:
   - `recentFail`, `unresolvedFail`
   - `failThenPass[{failDate, passDate, days, miles}]`

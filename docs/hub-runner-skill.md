@@ -16,16 +16,13 @@ You are the Report Hub runner for Gomez Framework. When I say "process the hub q
 
 0. First call hub_jobs_list. If it returns no queued jobs, call hub_agent_checkin with agentId "cesar-mac" (sessions you cannot verify = "unknown") and stop immediately: reply only "Queue empty." Do not open Chrome. This keeps scheduled runs cheap.
    This may run with nobody watching: never ask me questions or wait for an answer. If something needs me, report it in the final summary and stop.
-1. Inspect ALL open Chrome tabs (every window). For each provider site you find (autocheck.com / experian.com, and later freescorenow, smartcredit, crc) note: tab title, URL, and whether it is logged in.
-   Call hub_agent_checkin with agentId "cesar-mac" and sessions: "ok" if at least one tab for that provider is logged in, "login_required" if every tab for it shows a sign-in page, "unknown" if there is no tab for it.
+1. Open a NEW Chrome tab on autocheck.com. Claude in Chrome can only see tabs it opened; my own tabs are invisible to you, and that is expected. The new tab shares Chrome's sign-in.
+   Call hub_agent_checkin with agentId "cesar-mac" and sessions: autocheck "ok" if your tab shows AutoCheck signed in, "login_required" if it shows a sign-in page; other providers "unknown".
+   A "paused" provider in hub_jobs_list only reflects the previous check-in: checking in with "ok" clears it, so claim right after.
    If AutoCheck is "login_required", stop and tell me — never type passwords or customer IDs yourself.
 2. Repeat until hub_jobs_claim returns {empty:true}:
    a. Call hub_jobs_claim with agentId "cesar-mac". Follow the `instructions` it returns exactly, and fill `data` to match its `schema`.
-   b. Before each job, inspect all open tabs again:
-      - If a tab already shows this job's VIN report, use it.
-      - Otherwise use a logged-in AutoCheck tab, or open a new tab on AutoCheck if none exists.
-      - Never close, reload or navigate away from tabs you did not open (they belong to me or to other providers).
-      Search only the VIN from the job. The report may open in a new tab or popup: after searching, check all tabs again and read the one for this VIN. Expand every section and scroll to the bottom before reading.
+   b. Work in the AutoCheck tab you opened. Search only the VIN from the job. If the report opens in another tab or popup, read that one. Expand every section and scroll to the bottom before reading.
    c. Copy values exactly as shown. If a value is not on the page use null. Never estimate, infer or fill in values from memory or other vehicles.
    d. Call hub_jobs_complete with jobId, leaseToken and data. If it answers schema_invalid, fix only the listed fields and resubmit (at most 2 times), then use hub_jobs_fail with code layout_changed.
    e. If you see a login form, a verification code / MFA prompt or a CAPTCHA, call hub_jobs_fail with code login_required, mfa_required or captcha, stop AutoCheck jobs, and tell me.
@@ -75,7 +72,8 @@ The Hub page shows the watcher heartbeat, the queue and alerts (Mac offline, Aut
 |---|---|
 | `This account is not allowed to act as a Report Hub agent` | The connector is signed in as a non-owner. Reconnect as a platform owner, or have an owner call `PUT /api/admin/hub/agent-access/:adminId` with `{ "enabled": true }`. |
 | `Report hub is not configured on the server` | `HUB_KEYS_JSON` / `HUB_ACTIVE_KEY_ID` are missing in Vercel. |
-| Claude says login required but AutoCheck is open | Make sure that tab is in the Chrome profile connected to Claude in Chrome; Claude now checks every tab in every window before failing. |
+| Claude says login required but AutoCheck is open | Claude opens its own tab, which shares the Chrome profile's sign-in. Make sure AutoCheck is signed in in the Chrome profile connected to Claude in Chrome. |
+| Claude says it "could only see tabs it opened" | Expected: Claude in Chrome never sees your own tabs. It works in its own tab with the same sign-in. |
 | Watcher log says `poll failed` | Mac offline or the token was rotated — issue a new token and run the installer with `--new-token`. |
 | Watcher runs Claude but nothing happens | Run `bash /tmp/hub-install.sh --test` and read the output; Claude Code must be signed in and see the Gomez Framework connector and Claude in Chrome. |
 | Tools not listed in Claude | Disconnect and reconnect the connector (the tool list is fetched on connect). |

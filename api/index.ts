@@ -3438,6 +3438,101 @@ export function hubComputeVehicleSignals(
   };
 }
 
+/** AutoCheck report-level flags, derived by the hub from the text the agent copied (never agent judgment). */
+export type HubAutoCheckFlags = {
+  score: number | null;
+  scoreRange: { low: number; high: number } | null;
+  titleBrandClean: boolean | null;
+  lienReported: boolean | null;
+  rentalUse: boolean | null;
+  accidentReported: boolean | null;
+  structuralDamage: boolean | null;
+  airbagDeployed: boolean | null;
+  openRecall: boolean | null;
+  odometerIssue: boolean | null;
+  buybackEligible: boolean | null;
+};
+
+function hubFlagText(v: unknown): string | null {
+  if (v === null || v === undefined) return null;
+  const s = String(v).trim();
+  return s ? s.toLowerCase() : null;
+}
+
+function hubYesNo(v: unknown): boolean | null {
+  const t = hubFlagText(v);
+  if (!t) return null;
+  if (/^(yes|y|true|reported)\b/.test(t)) return true;
+  if (/^(no|n|false|none)\b/.test(t)) return false;
+  return null;
+}
+
+/** Reads v1 fields first and falls back to v0-draft `sections` headings, so older reports get flags too. */
+export function hubComputeAutoCheckFlags(data: unknown): HubAutoCheckFlags {
+  const d = (data && typeof data === "object" ? data : {}) as Record<string, any>;
+  const sec = (d.sections && typeof d.sections === "object" ? d.sections : {}) as Record<string, any>;
+  const g = { ...(sec["Vehicle History at a Glance"] || {}) } as Record<string, unknown>;
+  const glance = (d.glance && typeof d.glance === "object" ? d.glance : {}) as Record<string, unknown>;
+  const dmgSec = (sec["Accident & Damage"] || {}) as Record<string, unknown>;
+  const damage = (d.damage && typeof d.damage === "object" ? d.damage : {}) as Record<string, unknown>;
+  const hdr = (sec["Report Header"] || {}) as Record<string, unknown>;
+  const veh = (d.vehicle && typeof d.vehicle === "object" ? d.vehicle : {}) as Record<string, unknown>;
+  const scoreSec = (sec["AutoCheck Score"] || {}) as Record<string, unknown>;
+  const sc = (d.score && typeof d.score === "object" ? d.score : {}) as Record<string, unknown>;
+  const pick = (a: unknown, b: unknown) => (a !== undefined && a !== null && a !== "" ? a : b);
+
+  const num = (v: unknown): number | null => {
+    if (typeof v === "number" && Number.isFinite(v)) return v;
+    const m = typeof v === "string" ? v.replace(/,/g, "").match(/-?\d+(\.\d+)?/) : null;
+    return m ? Number(m[0]) : null;
+  };
+  const score = num(pick(sc.value, scoreSec["Score"]));
+  let scoreRange: HubAutoCheckFlags["scoreRange"] = null;
+  const lo = num(sc.rangeLow);
+  const hi = num(sc.rangeHigh);
+  if (lo !== null && hi !== null) scoreRange = { low: lo, high: hi };
+  else {
+    const m = String(scoreSec["Similar vehicles range"] ?? "").match(/(\d+)\D+(\d+)/);
+    if (m) scoreRange = { low: Number(m[1]), high: Number(m[2]) };
+  }
+
+  const title = hubFlagText(pick(glance.titleBrand, g["State Title Brand"]));
+  const extra = hubFlagText(pick(glance.additionalHistory, g["Additional History"]));
+  const events: unknown[] = Array.isArray(d.events)
+    ? d.events
+    : Array.isArray(sec["Detailed Vehicle History"]?.events)
+      ? sec["Detailed Vehicle History"].events
+      : [];
+  const eventText = events.map((e: any) => hubFlagText(e?.details) || "").join(" | ");
+  const lienReported = extra || eventText ? /lien reported/.test(`${extra || ""} ${eventText}`) : null;
+
+  const use = hubFlagText(pick(veh.vehicleUse, hdr["Vehicle Use"]));
+  const rentalUse = use ? /rental/.test(use) : eventText ? /rental/.test(eventText) || null : null;
+
+  const acc = hubFlagText(pick(glance.accidentDamage, g["Accident / Damage"]));
+  const accidentReported = acc ? !/^no accidents?\b|^no issue/.test(acc) : null;
+  const recall = hubFlagText(pick(glance.openRecall, g["Open Recall Check"]));
+  const openRecall = recall ? !/^no open recalls?/.test(recall) : null;
+  const odo = hubFlagText(pick(glance.odometerCheck, g["Odometer Check"]));
+  const odometerIssue = odo ? !/^no issue/.test(odo) : null;
+  const buy = hubFlagText(pick(glance.buybackProtection, g["Buyback Protection"]));
+  const buybackEligible = buy ? /\bis eligible\b/.test(buy) && !/not eligible/.test(buy) : null;
+
+  return {
+    score,
+    scoreRange,
+    titleBrandClean: title ? title === "clean" : null,
+    lienReported,
+    rentalUse,
+    accidentReported,
+    structuralDamage: hubYesNo(pick(damage.structuralDamage, dmgSec["Structural Damage"])),
+    airbagDeployed: hubYesNo(pick(damage.airbagDeployed, dmgSec["Airbag Deployed"])),
+    openRecall,
+    odometerIssue,
+    buybackEligible,
+  };
+}
+
 /** Deterministic JSON (sorted keys) for idempotency request hashes. */
 export function hubStableStringify(value: unknown): string {
   if (value === null || typeof value !== "object") return JSON.stringify(value ?? null);
@@ -6355,7 +6450,11 @@ ${emailButton(`${siteOrigin()}/admin/tasks?open=${opts.publicId}`, "Open task")}
   type HubKeyCtx = { id: number; scopes: string[]; environment: "live" | "test" };
   type HubRequest = Request & { hubConsumer?: HubConsumerCtx; hubKey?: HubKeyCtx; hubRequestId?: string };
 
-  /** Draft AutoCheck payload — locked once the real report path is known (gate G0). */
+  /**
+   * AutoCheck payload, autocheck.vehicle_history.v1 (locked from the first real pull, 2026-12-16).
+   * Strict superset of v0-draft: every v0 payload still validates. Agent copies text as shown; the hub derives flags.
+   */
+  const hubTxt = (max = 300) => z.string().max(max).nullable().optional();
   const hubAutoCheckDraftSchema = z.object({
     vin: z.string().min(11).max(32),
     pulledAt: z.string().max(40).optional(),
@@ -6367,7 +6466,46 @@ ${emailButton(`${siteOrigin()}/admin/tasks?open=${opts.publicId}`, "Open task")}
         make: z.string().max(60).optional(),
         model: z.string().max(80).optional(),
         trim: z.string().max(80).optional(),
+        description: hubTxt(160),
+        class: hubTxt(80),
+        countryOfAssembly: hubTxt(80),
+        estimatedInService: hubTxt(40),
+        vehicleUse: hubTxt(80),
+        lastReportedOdometer: hubTxt(80),
       })
+      .optional(),
+    score: z
+      .object({ value: z.union([z.number(), z.string()]).nullable().optional(), rangeLow: z.union([z.number(), z.string()]).nullable().optional(), rangeHigh: z.union([z.number(), z.string()]).nullable().optional() })
+      .optional(),
+    glance: z
+      .object({
+        titleBrand: hubTxt(),
+        auctionBrand: hubTxt(),
+        accidentDamage: hubTxt(),
+        openRecall: hubTxt(),
+        insuranceLoss: hubTxt(),
+        odometerCheck: hubTxt(),
+        cpoStatus: hubTxt(),
+        serviceRepair: hubTxt(),
+        additionalHistory: hubTxt(),
+        buybackProtection: hubTxt(),
+      })
+      .optional(),
+    damage: z
+      .object({ airbagDeployed: hubTxt(40), structuralDamage: hubTxt(40), overturned: hubTxt(40), result: hubTxt() })
+      .optional(),
+    odometerChecks: z.object({ stateTitle: hubTxt(), auction: hubTxt(), calculation: hubTxt() }).optional(),
+    events: z
+      .array(
+        z.object({
+          date: hubTxt(40),
+          location: hubTxt(120),
+          odometer: z.union([z.string().max(40), z.number()]).nullable().optional(),
+          source: hubTxt(120),
+          details: hubTxt(1000),
+        }),
+      )
+      .max(1000)
       .optional(),
     inspections: z.array(z.unknown()).max(500).optional(),
     sections: z.record(z.string(), z.unknown()).optional(),
@@ -6382,7 +6520,61 @@ ${emailButton(`${siteOrigin()}/admin/tasks?open=${opts.publicId}`, "Open task")}
       pulledAt: { type: "string", description: "ISO timestamp when you read the page" },
       reportDate: { type: "string", description: "Report date shown on the page, if any (YYYY-MM-DD or MM/DD/YYYY)" },
       noRecords: { type: "boolean", description: "true if AutoCheck says there are no records for this VIN" },
-      vehicle: { type: "object", properties: { year: { type: "number" }, make: { type: "string" }, model: { type: "string" }, trim: { type: "string" } } },
+      vehicle: {
+        type: "object",
+        description: "Report header. Copy each value as shown; null if the label is not on the page.",
+        properties: {
+          year: { type: "number" },
+          make: { type: "string" },
+          model: { type: "string" },
+          trim: { type: "string", description: "ONLY when the page has a field labelled Trim. Otherwise omit it (the 'Description' line is not a trim)." },
+          description: { type: ["string", "null"], description: "Header 'Description' line, e.g. SUV 4D (2.5L I4 SEFI Gasoline)" },
+          class: { type: ["string", "null"], description: "Header 'Class'" },
+          countryOfAssembly: { type: ["string", "null"] },
+          estimatedInService: { type: ["string", "null"], description: "Header 'Estimated In Service' date as shown" },
+          vehicleUse: { type: ["string", "null"], description: "Header 'Vehicle Use', e.g. Personal / Rental / Fleet" },
+          lastReportedOdometer: { type: ["string", "null"], description: "Header 'Last Reported Odometer' exactly as shown" },
+        },
+      },
+      score: {
+        type: "object",
+        description: "AutoCheck Score box",
+        properties: { value: { type: ["number", "null"] }, rangeLow: { type: ["number", "null"] }, rangeHigh: { type: ["number", "null"], description: "From 'similar vehicles range X and Y'" } },
+      },
+      glance: {
+        type: "object",
+        description: "'Vehicle History at a Glance' rows, text exactly as shown",
+        properties: {
+          titleBrand: { type: ["string", "null"], description: "State Title Brand" },
+          auctionBrand: { type: ["string", "null"], description: "Auction Brand / Issues" },
+          accidentDamage: { type: ["string", "null"], description: "Accident / Damage" },
+          openRecall: { type: ["string", "null"], description: "Open Recall Check" },
+          insuranceLoss: { type: ["string", "null"], description: "Insurance Loss / Transfer" },
+          odometerCheck: { type: ["string", "null"], description: "Odometer Check" },
+          cpoStatus: { type: ["string", "null"], description: "Certified Pre-Owned Status" },
+          serviceRepair: { type: ["string", "null"], description: "Service / Repair" },
+          additionalHistory: { type: ["string", "null"], description: "Additional History (e.g. Lien Reported)" },
+          buybackProtection: { type: ["string", "null"], description: "Buyback Protection" },
+        },
+      },
+      damage: {
+        type: "object",
+        description: "'Accident & Damage' section",
+        properties: { airbagDeployed: { type: ["string", "null"] }, structuralDamage: { type: ["string", "null"] }, overturned: { type: ["string", "null"] }, result: { type: ["string", "null"] } },
+      },
+      odometerChecks: {
+        type: "object",
+        description: "'Odometer Check' section",
+        properties: { stateTitle: { type: ["string", "null"] }, auction: { type: ["string", "null"] }, calculation: { type: ["string", "null"] } },
+      },
+      events: {
+        type: "array",
+        description: "EVERY row of 'Detailed Vehicle History', oldest first, as shown",
+        items: {
+          type: "object",
+          properties: { date: { type: ["string", "null"] }, location: { type: ["string", "null"] }, odometer: { type: ["string", "number", "null"] }, source: { type: ["string", "null"] }, details: { type: ["string", "null"] } },
+        },
+      },
       inspections: {
         type: "array",
         description: "Every inspection row shown, newest first. Copy values exactly; the hub normalizes formats.",
@@ -6398,19 +6590,18 @@ ${emailButton(`${siteOrigin()}/admin/tasks?open=${opts.publicId}`, "Open task")}
           },
         },
       },
-      sections: { type: "object", description: "Any other report section, keyed by its exact heading, with its fields as label→value. Draft field until the schema is locked." },
+      sections: { type: "object", description: "Only sections NOT covered by the fields above (e.g. Recommended Maintenance), keyed by exact heading, label→value." },
       pageSectionsSeen: { type: "array", items: { type: "string" }, description: "Exact headings of every section on the page" },
     },
   };
 
   const HUB_AUTOCHECK_INSTRUCTIONS = [
-    "AutoCheck pull (draft runbook — the exact report path is still being confirmed).",
-    "1. Inspect ALL open Chrome tabs first (list every tab in every window). Find the tabs on autocheck.com / experian.com and check each one: which is logged in, and whether one already shows this job's VIN report.",
-    "   - Reuse a tab that already shows this VIN's report; otherwise use a logged-in AutoCheck tab; otherwise open a new tab on AutoCheck. Never close or navigate away from tabs that belong to the person or to other providers.",
-    "   - Only report login_required when NO open AutoCheck tab is logged in.",
-    "   - The report may open in a new tab or popup: after running the VIN, inspect all tabs again and read the one with this VIN.",
+    "AutoCheck pull (runbook v1, schema autocheck.vehicle_history.v1).",
+    "1. Open a NEW Chrome tab on AutoCheck and work only in tabs you opened. Claude in Chrome cannot see the person's own tabs; that is expected, not a problem. The new tab shares Chrome's sign-in, so if it shows AutoCheck signed in, the session is ok.",
+    "   - Only report login_required when your tab shows a sign-in page. Never close or touch tabs you did not open.",
+    "   - The report may open in a new tab or popup you created: read the one with this VIN.",
     "2. Expand every collapsed section and scroll to the bottom so all rows load.",
-    "3. Fill `data` per the returned JSON schema. Copy dates, miles and results exactly as shown; never estimate or infer a value — use null when it is not on the page.",
+    "3. Fill `data` per the returned JSON schema: vehicle (header), score, glance, damage, odometerChecks, every Detailed Vehicle History row in `events`, and every emission/safety inspection in `inspections`. Put only leftover sections in `sections`. Copy text, dates and miles exactly as shown; never estimate or infer — null when not on the page. Fill vehicle.trim only if the page has a field labelled Trim.",
     "4. Call hub_jobs_complete with jobId, leaseToken and data. On schema_invalid, fix the listed paths and resubmit (max 2 retries).",
     "5. If you see a login form, a one-time code / MFA prompt or a CAPTCHA: do NOT enter credentials or solve it. Call hub_jobs_fail with code login_required / mfa_required / captcha and stop AutoCheck jobs for this run; tell the person. The job is not lost: it waits in the queue until someone logs in again.",
     "6. VIN not found → code vin_not_found. Page says no history → complete with noRecords=true and inspections=[]. Page layout unrecognizable → layout_changed.",
@@ -6437,7 +6628,7 @@ ${emailButton(`${siteOrigin()}/admin/tasks?open=${opts.publicId}`, "Open task")}
       kinds: ["vehicle_history"],
       shareable: true, // decision D5
       leaseSeconds: 600,
-      schemaVersion: "autocheck.vehicle_history.v0-draft",
+      schemaVersion: "autocheck.vehicle_history.v1",
       instructions: HUB_AUTOCHECK_INSTRUCTIONS,
       agentSchema: HUB_AUTOCHECK_AGENT_SCHEMA,
     },
@@ -7078,6 +7269,7 @@ ${emailButton(`${siteOrigin()}/admin/tasks?open=${opts.publicId}`, "Open task")}
       noRecords: Boolean(data.noRecords) || insp.rows.length === 0,
       inspectionCount: insp.rows.length,
       signals,
+      flags: hubComputeAutoCheckFlags(normalized),
     };
 
     const conn = await getPool().getConnection();
@@ -7377,6 +7569,12 @@ ${emailButton(`${siteOrigin()}/admin/tasks?open=${opts.publicId}`, "Open task")}
         ok: true,
         result: {
           paused: [...paused],
+          ...(paused.size
+            ? {
+                pausedNote:
+                  "Paused comes from the LAST check-in. If you can see the provider signed in now, call hub_agent_checkin with sessions ok: the pause clears and hub_jobs_claim works right away.",
+              }
+            : {}),
           jobs: rows.map((r) => ({
             jobId: String(r.public_id),
             provider: String(r.provider),
@@ -7900,6 +8098,15 @@ ${emailButton(`${siteOrigin()}/admin/tasks?open=${opts.publicId}`, "Open task")}
     return null;
   }
 
+  /** Full report body. Reports stored before v1 have no flags in summary_json: derive them from the data. */
+  function hubReportFullDto(r: RowDataPacket, plain: string | null) {
+    const dto = hubReportSummaryDto(r);
+    const data = plain ? JSON.parse(plain) : null;
+    const summary = { ...(dto.summary as { signals?: unknown; flags?: unknown }) };
+    if (data && summary.flags === undefined && String(r.provider) === "autocheck") summary.flags = hubComputeAutoCheckFlags(data);
+    return { ...dto, summary, signals: summary.signals ?? null, flags: summary.flags ?? null, data };
+  }
+
   function hubReportSummaryDto(r: RowDataPacket) {
     const summary = hubJsonCol<Record<string, unknown>>(r.summary_json, {});
     return {
@@ -7925,8 +8132,7 @@ ${emailButton(`${siteOrigin()}/admin/tasks?open=${opts.publicId}`, "Open task")}
       if (r.status === "purged") return hubError(res, 410, "purged", "Report data was purged after its retention period.");
       const plain = hubOpen(r.data_enc as Buffer, r.data_key_id ? String(r.data_key_id) : null);
       await hubEvent({ actorType: "consumer", actorId: consumer.slug, action: "report.data_read", consumerId: consumer.id, reportId: Number(r.id), ip: hubClientIp(req) });
-      const dto = hubReportSummaryDto(r);
-      return res.json({ ...dto, signals: (dto.summary as { signals?: unknown }).signals ?? null, data: plain ? JSON.parse(plain) : null });
+      return res.json(hubReportFullDto(r, plain));
     } catch (err) {
       console.error("[hub] get report", err);
       return hubError(res, 500, "internal", "Could not load the report.");
@@ -8379,8 +8585,7 @@ ${emailButton(`${siteOrigin()}/admin/tasks?open=${opts.publicId}`, "Open task")}
       if (!r) return res.status(404).json({ error: "Report not found." });
       const plain = r.status === "ready" ? hubOpen(r.data_enc as Buffer, r.data_key_id ? String(r.data_key_id) : null) : null;
       await hubEvent({ actorType: "admin", actorId: req.admin!.id, action: "report.data_read", reportId: Number(r.id) });
-      const dto = hubReportSummaryDto(r);
-      return res.json({ ...dto, signals: (dto.summary as { signals?: unknown }).signals ?? null, data: plain ? JSON.parse(plain) : null });
+      return res.json(hubReportFullDto(r, plain));
     } catch (err) {
       console.error("[hub] admin report", err);
       return res.status(500).json({ error: "Could not load the report." });
