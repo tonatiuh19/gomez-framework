@@ -3,9 +3,12 @@
 # Asks the hub every POLL_SECONDS whether jobs are waiting (plain HTTPS, no AI cost).
 # When the hub says run=true it starts ONE Claude Code run that drains the queue,
 # waits for it to finish, then keeps polling. launchd keeps this script alive forever.
+# Between runs it also: keeps the AutoCheck tab active (reload every KEEPALIVE_MINUTES while
+# the person is idle), shows a Mac notification if AutoCheck signs out, and updates itself
+# (prompt.md before every run, this script hourly) from the hub.
 set -u
 
-WATCHER_VERSION="1.0.0"
+WATCHER_VERSION="1.1.0"
 HOME_DIR="${GOMEZ_HUB_HOME:-$HOME/.gomez-hub-watcher}"
 CONFIG="$HOME_DIR/config"
 PROMPT_FILE="$HOME_DIR/prompt.md"
@@ -28,15 +31,13 @@ if [ ! -f "$CONFIG" ]; then echo "Missing $CONFIG — run install.sh" >&2; exit 
 POLL_SECONDS="${POLL_SECONDS:-20}"
 MAX_RUN_MINUTES="${MAX_RUN_MINUTES:-45}"
 CLAUDE_EXTRA_ARGS="${CLAUDE_EXTRA_ARGS:---chrome}"
+KEEPALIVE_MINUTES="${KEEPALIVE_MINUTES:-10}"   # 0 disables the keep-alive
+KEEPALIVE_IDLE_SECONDS="${KEEPALIVE_IDLE_SECONDS:-120}"   # never reload while the person is using the Mac
+KEEPALIVE_MATCH="${KEEPALIVE_MATCH:-autocheck.com}"
+AUTO_UPDATE="${AUTO_UPDATE:-1}"
+SELF="$HOME_DIR/hub-watcher.sh"
+STATE_URL="$HOME_DIR/keepalive.url"
 
-# Only one watcher at a time (a stale lock from a crash is cleared when its pid is gone).
-if ! mkdir "$LOCK" 2>/dev/null; then
-  old="$(cat "$LOCK/pid" 2>/dev/null || true)"
-  if [ -n "$old" ] && kill -0 "$old" 2>/dev/null; then echo "Watcher already running (pid $old)"; exit 0; fi
-  rm -rf "$LOCK"; mkdir "$LOCK"
-fi
-echo $$ > "$LOCK/pid"
-trap 'rm -rf "$LOCK"; log "watcher stopped"; exit 0' INT TERM EXIT
 
 poll() {
   curl -sS --max-time 20 \
@@ -45,8 +46,122 @@ poll() {
     "$HUB_URL/api/hub/v1/agent/poll"
 }
 
+# ---------- self-update ----------
+update_prompt() {
+  [ "$AUTO_UPDATE" = "1" ] || return 0
+  local tmp="$HOME_DIR/.prompt.new"
+  if curl -fsS --max-time 20 "$HUB_URL/hub-watcher/prompt.md" -o "$tmp" 2>/dev/null \
+     && grep -q "Report Hub runner" "$tmp"; then
+    if ! cmp -s "$tmp" "$PROMPT_FILE"; then mv -f "$tmp" "$PROMPT_FILE"; log "prompt.md updated from the hub"; fi
+  fi
+  rm -f "$tmp"
+}
+
+last_self_check=0
+update_self() {
+  [ "$AUTO_UPDATE" = "1" ] || return 0
+  local now; now=$(date +%s)
+  [ $((now - last_self_check)) -ge 3600 ] || return 0
+  last_self_check=$now
+  local tmp="$HOME_DIR/.watcher.new"
+  if curl -fsS --max-time 20 "$HUB_URL/hub-watcher/hub-watcher.sh" -o "$tmp" 2>/dev/null \
+     && bash -n "$tmp" 2>/dev/null && grep -q '^WATCHER_VERSION=' "$tmp"; then
+    local v; v="$(sed -n 's/^WATCHER_VERSION="\(.*\)"/\1/p' "$tmp")"
+    # Only move forward: a newer version number, never a downgrade.
+    if [ -n "$v" ] && [ "$v" != "$WATCHER_VERSION" ] \
+       && [ "$(printf '%s\n%s\n' "$WATCHER_VERSION" "$v" | sort -t. -k1,1n -k2,2n -k3,3n | tail -1)" = "$v" ]; then
+      chmod 755 "$tmp"; mv -f "$tmp" "$SELF"
+      log "watcher updated $WATCHER_VERSION -> $v, restarting"
+      trap - INT TERM EXIT
+      exec /bin/bash "$SELF"
+    fi
+  fi
+  rm -f "$tmp"
+}
+
+# ---------- AutoCheck keep-alive ----------
+idle_seconds() {
+  ioreg -c IOHIDSystem 2>/dev/null | awk '/HIDIdleTime/ {print int($NF/1000000000); exit}'
+}
+
+notify() {
+  osascript -e "display notification \"$1\" with title \"Report Hub\" sound name \"Funk\"" >/dev/null 2>&1 || true
+}
+
+last_keepalive=0
+logged_out_notified=0
+keepalive() {
+  local force="${1:-}"
+  [ "$KEEPALIVE_MINUTES" -gt 0 ] 2>/dev/null || [ -n "$force" ] || return 0
+  local now; now=$(date +%s)
+  local idle; idle="$(idle_seconds)"; idle="${idle:-0}"
+  if [ -z "$force" ]; then
+    [ $((now - last_keepalive)) -ge $((KEEPALIVE_MINUTES * 60)) ] || return 0
+    pgrep -xq "Google Chrome" || return 0            # never launch Chrome
+    [ "$idle" -ge "$KEEPALIVE_IDLE_SECONDS" ] || return 0   # the person is using the Mac: try later
+  fi
+  last_keepalive=$now
+  local saved=""; [ -f "$STATE_URL" ] && saved="$(cat "$STATE_URL")"
+  # Reload every AutoCheck tab (all windows). If none is open, reopen the last good page in a
+  # background tab. Prints "url<TAB>title" per tab after the reload.
+  local out
+  out="$(osascript - "$KEEPALIVE_MATCH" "$saved" 2>&1 <<'OSA'
+on run argv
+  set needle to item 1 of argv
+  set fallback to item 2 of argv
+  set found to {}
+  tell application "Google Chrome"
+    repeat with w in windows
+      repeat with t in tabs of w
+        if (URL of t) contains needle then
+          reload t
+          set end of found to t
+        end if
+      end repeat
+    end repeat
+    if (count of found) is 0 and fallback is not "" and (count of windows) > 0 then
+      set t to make new tab at end of tabs of window 1 with properties {URL:fallback}
+      set end of found to t
+    end if
+  end tell
+  delay 8
+  set res to ""
+  tell application "Google Chrome"
+    repeat with t in found
+      set res to res & (URL of t) & tab & (title of t) & linefeed
+    end repeat
+  end tell
+  return res
+end run
+OSA
+)" || { log "keep-alive: Chrome automation failed: $(printf '%s' "$out" | head -c 200)"; return 0; }
+  if [ -z "$out" ]; then log "keep-alive: no AutoCheck tab open"; return 0; fi
+  local signed_out=0 good_url=""
+  while IFS=$'\t' read -r url title; do
+    [ -z "$url" ] && continue
+    if printf '%s %s' "$url" "$title" | grep -Eqi 'login|log in|sign ?in|signin|session (has )?expired'; then
+      signed_out=1
+    else
+      good_url="$url"
+    fi
+  done <<< "$out"
+  if [ -n "$good_url" ]; then printf '%s' "$good_url" > "$STATE_URL"; fi
+  if [ "$signed_out" = "1" ] && [ -z "$good_url" ]; then
+    log "keep-alive: AutoCheck shows a sign-in page"
+    if [ "$logged_out_notified" = "0" ]; then
+      notify "AutoCheck cerro sesion. Inicia sesion en Chrome para que los reportes sigan."
+      logged_out_notified=1
+    fi
+  else
+    [ "$logged_out_notified" = "1" ] && log "keep-alive: AutoCheck signed in again"
+    logged_out_notified=0
+    log "keep-alive: AutoCheck tab refreshed (idle ${idle}s)"
+  fi
+}
+
 run_claude() {
   local reason="$1"
+  update_prompt
   log "starting Claude run (reason: $reason)"
   local started; started=$(date +%s)
   # shellcheck disable=SC2086
@@ -62,14 +177,34 @@ run_claude() {
   log "Claude run finished (exit $code, $(( $(date +%s) - started ))s)"
 }
 
+# One-shot keep-alive check (install.sh --keepalive-test): runs once in front of the person,
+# which also triggers macOS's one-time "allow control of Google Chrome" prompt.
+if [ "${1:-}" = "--keepalive-once" ]; then
+  LOG=/dev/stdout
+  keepalive force
+  exit 0
+fi
+
+# Only one watcher at a time (a stale lock from a crash is cleared when its pid is gone).
+if ! mkdir "$LOCK" 2>/dev/null; then
+  old="$(cat "$LOCK/pid" 2>/dev/null || true)"
+  # After a self-update this same process exec()s the new script and keeps its pid and lock.
+  if [ -n "$old" ] && [ "$old" != "$$" ] && kill -0 "$old" 2>/dev/null; then echo "Watcher already running (pid $old)"; exit 0; fi
+  rm -rf "$LOCK"; mkdir "$LOCK"
+fi
+echo $$ > "$LOCK/pid"
+trap 'rm -rf "$LOCK"; log "watcher stopped"; exit 0' INT TERM EXIT
+
 log "watcher $WATCHER_VERSION started (poll ${POLL_SECONDS}s, hub $HUB_URL)"
 failures=0
 while true; do
   rotate_log
+  update_self
+  keepalive
   body="$(poll 2>>"$LOG")"; rc=$?
   if [ $rc -ne 0 ] || ! printf '%s' "$body" | grep -q '"run"'; then
     failures=$((failures + 1))
-    [ $((failures % 15)) -eq 1 ] && log "poll failed ($failures in a row): $(printf '%s' "$body" | head -c 200)"
+    [ $((failures % 15)) -eq 1 ] && log "poll failed ($failures in a row): $(printf '%s' "$body" | tr -s '\n\r' ' ' | head -c 200)"
     sleep $(( POLL_SECONDS * (failures < 6 ? failures : 6) ))
     continue
   fi

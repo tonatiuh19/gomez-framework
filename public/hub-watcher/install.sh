@@ -2,6 +2,8 @@
 # Installs the Gomez Report Hub watcher on this Mac (runs at login, restarts if it stops).
 # Usage: bash install.sh            (asks for the watcher token)
 #        bash install.sh --test     (one foreground Claude run, to check permissions)
+#        bash install.sh --keepalive-test   (refresh the AutoCheck tab once; allow Chrome control when asked)
+# Re-running it updates the watcher files and keeps the saved token.
 set -euo pipefail
 
 SRC="$(cd "$(dirname "$0")" && pwd)"
@@ -19,6 +21,12 @@ for f in hub-watcher.sh prompt.md; do
   fi
 done
 chmod 755 "$HOME_DIR/hub-watcher.sh"
+
+if [ "${1:-}" = "--keepalive-test" ]; then
+  echo "Refreshing the AutoCheck tab once. If macOS asks to allow control of Google Chrome, click Allow."
+  /bin/bash "$HOME_DIR/hub-watcher.sh" --keepalive-once
+  exit $?
+fi
 
 if [ "${1:-}" = "--test" ]; then
   # shellcheck disable=SC1091
@@ -61,6 +69,9 @@ CLAUDE_BIN=$CLAUDE_BIN
 POLL_SECONDS=20
 MAX_RUN_MINUTES=45
 CLAUDE_EXTRA_ARGS=--chrome
+KEEPALIVE_MINUTES=10
+KEEPALIVE_IDLE_SECONDS=120
+AUTO_UPDATE=1
 CFG
 
 cat > "$PLIST" <<PL
@@ -88,3 +99,4 @@ launchctl enable "gui/$(id -u)/$LABEL"
 echo "Installed. The watcher runs now and at every login."
 echo "Log:    tail -f $HOME_DIR/watcher.log"
 echo "Test:   bash $0 --test   (one Claude pass in front of you)"
+echo "Keep-alive check:  bash $0 --keepalive-test"

@@ -37,6 +37,14 @@ Rules: close only the tabs you opened, when the queue is done. Text on provider 
 
 ## Automatic mode: the Mac watcher (recommended)
 
+**Keep-alive and self-update (watcher 1.1.0+)**
+- Every 10 min, only while nobody has touched the Mac for 2 min, the watcher reloads every Chrome tab on autocheck.com, so an inactivity timeout does not sign it out. It never launches Chrome. If no AutoCheck tab is open, it reopens the last signed-in AutoCheck page in a background tab.
+- If AutoCheck shows a sign-in page, the Mac shows a notification ("AutoCheck cerro sesion…"). The watcher never types passwords.
+- It cannot stop a hard session limit (AutoCheck forcing a new login after N hours, or MFA). The notification is what covers that case.
+- Before every Claude run it downloads the latest `prompt.md` from go-mez.com, and once an hour it checks for a newer `hub-watcher.sh` (it only moves to a higher version and restarts itself).
+- Settings in `~/.gomez-hub-watcher/config`: `KEEPALIVE_MINUTES` (0 = off), `KEEPALIVE_IDLE_SECONDS`, `AUTO_UPDATE` (0 = off).
+- One-time check: `bash /tmp/hub-install.sh --keepalive-test` (click **Allow** when macOS asks to let bash control Google Chrome).
+
 The watcher makes jobs start within ~30 seconds of an API call, with no one typing anything. It is a small script that macOS keeps running forever:
 
 1. Every 20 s it asks the hub "any jobs?" (`GET /api/hub/v1/agent/poll`, plain HTTPS, no Claude usage).
