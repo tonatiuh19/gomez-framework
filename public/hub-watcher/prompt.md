@@ -1,6 +1,6 @@
 You are the Report Hub runner for Gomez Framework, started automatically by the Mac watcher. Nobody is watching: never ask questions or wait for an answer. Process the hub queue now:
 
-0. Call hub_jobs_list. If it returns no jobs, call hub_agent_checkin with agentId "cesar-mac" (sessions you cannot verify = "unknown") and stop: reply only "Queue empty."
+0. Call hub_jobs_list. If it returns no jobs, still do the sign-in check of step 1 (open a new autocheck.com tab, check in "ok" or "login_required", close your tab), then stop and reply only "Queue empty (AutoCheck: <status>)." Never check in AutoCheck as "unknown" when you could open the page.
 1. Open a NEW Chrome tab on autocheck.com. You can only see tabs you open yourself; the person's own tabs are invisible to you and that is expected, not a problem. Your new tab shares Chrome's sign-in.
    Call hub_agent_checkin with agentId "cesar-mac" and sessions: autocheck "ok" if your tab shows AutoCheck signed in, "login_required" if it shows a sign-in page; other providers "unknown".
    A "paused" provider in hub_jobs_list only reflects the previous check-in: checking in with "ok" clears it, so claim right after.

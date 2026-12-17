@@ -8,7 +8,7 @@
 # (prompt.md before every run, this script hourly) from the hub.
 set -u
 
-WATCHER_VERSION="1.1.1"
+WATCHER_VERSION="1.2.0"
 HOME_DIR="${GOMEZ_HUB_HOME:-$HOME/.gomez-hub-watcher}"
 CONFIG="$HOME_DIR/config"
 PROMPT_FILE="$HOME_DIR/prompt.md"
@@ -32,11 +32,12 @@ POLL_SECONDS="${POLL_SECONDS:-20}"
 MAX_RUN_MINUTES="${MAX_RUN_MINUTES:-45}"
 CLAUDE_EXTRA_ARGS="${CLAUDE_EXTRA_ARGS:---chrome}"
 KEEPALIVE_MINUTES="${KEEPALIVE_MINUTES:-10}"   # 0 disables the keep-alive
-KEEPALIVE_IDLE_SECONDS="${KEEPALIVE_IDLE_SECONDS:-120}"   # never reload while the person is using the Mac
-KEEPALIVE_MATCH="${KEEPALIVE_MATCH:-autocheck.com}"
+KEEPALIVE_IDLE_SECONDS="${KEEPALIVE_IDLE_SECONDS:-120}"   # below this the Mac counts as in use: the tab on screen is not reloaded
+KEEPALIVE_MATCH="${KEEPALIVE_MATCH:-autocheck.com myfreescorenow.com}"   # sites kept signed in (space-separated)
+KEEPALIVE_OPEN_CHROME="${KEEPALIVE_OPEN_CHROME:-1}"   # reopen Chrome (in the background) if it was quit
+idle=0
 AUTO_UPDATE="${AUTO_UPDATE:-1}"
 SELF="$HOME_DIR/hub-watcher.sh"
-STATE_URL="$HOME_DIR/keepalive.url"
 
 
 poll() {
@@ -89,26 +90,29 @@ notify() {
 }
 
 last_keepalive=0
-logged_out_notified=0
-keepalive() {
-  local force="${1:-}"
-  [ "$KEEPALIVE_MINUTES" -gt 0 ] 2>/dev/null || [ -n "$force" ] || return 0
-  local now; now=$(date +%s)
-  local idle; idle="$(idle_seconds)"; idle="${idle:-0}"
-  if [ -z "$force" ]; then
-    [ $((now - last_keepalive)) -ge $((KEEPALIVE_MINUTES * 60)) ] || return 0
-    pgrep -xq "Google Chrome" || return 0            # never launch Chrome
-  fi
-  # Runs on schedule whether or not the person is using the Mac (waiting for an idle Mac meant
-  # it never ran on a Mac in use, and AutoCheck timed out). While the Mac is in use, the tab the
-  # person is looking at (active tab of the front Chrome window, Chrome frontmost) is left alone.
-  local busy=1; [ "$idle" -ge "$KEEPALIVE_IDLE_SECONDS" ] && busy=0; [ -n "$force" ] && busy=0
-  last_keepalive=$now
-  local saved=""; [ -f "$STATE_URL" ] && saved="$(cat "$STATE_URL")"
-  # Reload every AutoCheck tab (all windows). If none is open, reopen the last good page in a
-  # background tab. Prints "url<TAB>title" per tab after the reload.
+# Label used in logs and notifications for a keep-alive site.
+site_label() {
+  case "$1" in
+    autocheck.com) echo "AutoCheck" ;;
+    myfreescorenow.com) echo "MyFreeScoreNow" ;;
+    *) echo "$1" ;;
+  esac
+}
+# Pre-1.2.0 kept a single AutoCheck URL in keepalive.url.
+if [ -f "$HOME_DIR/keepalive.url" ] && [ ! -f "$HOME_DIR/keepalive.autocheck.com.url" ]; then
+  mv -f "$HOME_DIR/keepalive.url" "$HOME_DIR/keepalive.autocheck.com.url"
+fi
+
+# Reload the tabs of one site. Args: site busy. Prints nothing; logs the outcome.
+keepalive_site() {
+  local site="$1" busy="$2" label; label="$(site_label "$site")"
+  local state="$HOME_DIR/keepalive.$site.url" flag="$HOME_DIR/keepalive.$site.signedout"
+  local saved=""; [ -f "$state" ] && saved="$(cat "$state")"
   local out
-  out="$(osascript - "$KEEPALIVE_MATCH" "$saved" "$busy" 2>&1 <<'OSA'
+  # Reload every tab of the site (all windows), except the one the person is looking at while
+  # the Mac is in use. If none is open, reopen the last good page in a background tab — only
+  # when that cannot pull Chrome in front of the person. Prints "url<TAB>title" per tab.
+  out="$(osascript - "$site" "$saved" "$busy" 2>&1 <<'OSA'
 on run argv
   set needle to item 1 of argv
   set fallback to item 2 of argv
@@ -116,8 +120,9 @@ on run argv
   set found to {}
   set inUse to 0
   tell application "Google Chrome"
+    set isFront to frontmost
     set skipTab to missing value
-    if busy and frontmost and (count of windows) > 0 then set skipTab to id of active tab of window 1
+    if busy and isFront and (count of windows) > 0 then set skipTab to id of active tab of window 1
     repeat with w in windows
       repeat with t in tabs of w
         if (URL of t) contains needle then
@@ -131,11 +136,13 @@ on run argv
       end repeat
     end repeat
     if (count of found) is 0 and inUse > 0 then return "IN_USE"
-    if (count of found) is 0 and fallback is not "" and not busy and (count of windows) > 0 then
+    if (count of found) is 0 and fallback is not "" and not (busy and isFront) then
+      if (count of windows) is 0 then make new window
       set t to make new tab at end of tabs of window 1 with properties {URL:fallback}
       set end of found to t
     end if
   end tell
+  if (count of found) is 0 then return ""
   delay 8
   set res to ""
   tell application "Google Chrome"
@@ -146,9 +153,9 @@ on run argv
   return res
 end run
 OSA
-)" || { log "keep-alive: Chrome automation failed: $(printf '%s' "$out" | head -c 200)"; return 0; }
-  if [ -z "$out" ]; then log "keep-alive: no AutoCheck tab open"; return 0; fi
-  if [ "$out" = "IN_USE" ]; then return 0; fi   # the person is on the AutoCheck tab right now
+)" || { log "keep-alive: $label: Chrome automation failed: $(printf '%s' "$out" | tr -s '\n\r' ' ' | head -c 200)"; return 0; }
+  if [ -z "$out" ]; then log "keep-alive: $label: no tab open"; return 0; fi
+  [ "$out" = "IN_USE" ] && return 0   # the person is on that tab right now
   local signed_out=0 good_url=""
   while IFS=$'\t' read -r url title; do
     [ -z "$url" ] && continue
@@ -158,18 +165,41 @@ OSA
       good_url="$url"
     fi
   done <<< "$out"
-  if [ -n "$good_url" ]; then printf '%s' "$good_url" > "$STATE_URL"; fi
+  if [ -n "$good_url" ]; then printf '%s' "$good_url" > "$state"; fi
   if [ "$signed_out" = "1" ] && [ -z "$good_url" ]; then
-    log "keep-alive: AutoCheck shows a sign-in page"
-    if [ "$logged_out_notified" = "0" ]; then
-      notify "AutoCheck cerro sesion. Inicia sesion en Chrome para que los reportes sigan."
-      logged_out_notified=1
+    log "keep-alive: $label shows a sign-in page"
+    if [ ! -f "$flag" ]; then
+      notify "$label cerro sesion. Inicia sesion en Chrome para que los reportes sigan."
+      : > "$flag"
     fi
   else
-    [ "$logged_out_notified" = "1" ] && log "keep-alive: AutoCheck signed in again"
-    logged_out_notified=0
-    log "keep-alive: AutoCheck tab refreshed (idle ${idle}s, in use: $busy)"
+    if [ -f "$flag" ]; then log "keep-alive: $label signed in again"; rm -f "$flag"; fi
+    log "keep-alive: $label tab refreshed (idle ${idle}s, in use: $busy)"
   fi
+}
+
+keepalive() {
+  local force="${1:-}"
+  [ "$KEEPALIVE_MINUTES" -gt 0 ] 2>/dev/null || [ -n "$force" ] || return 0
+  local now; now=$(date +%s)
+  if [ -z "$force" ]; then
+    [ $((now - last_keepalive)) -ge $((KEEPALIVE_MINUTES * 60)) ] || return 0
+  fi
+  last_keepalive=$now
+  if ! pgrep -xq "Google Chrome"; then
+    if [ "$KEEPALIVE_OPEN_CHROME" != "1" ]; then return 0; fi
+    # Chrome was quit or crashed: without it the sites time out. Reopen it in the background
+    # (-g: does not come to the front); the per-site step below reopens each saved page.
+    log "keep-alive: Chrome was not running — reopening it"
+    open -g -a "Google Chrome" || { log "keep-alive: could not open Chrome"; return 0; }
+    local i; for i in 1 2 3 4 5 6 7 8 9 10; do pgrep -xq "Google Chrome" && break; sleep 1; done
+    sleep 8   # let Chrome restore its windows
+  fi
+  idle="$(idle_seconds)"; idle="${idle:-0}"
+  # While the Mac is in use, the tab on screen is left alone (see keepalive_site).
+  local busy=1; [ "$idle" -ge "$KEEPALIVE_IDLE_SECONDS" ] && busy=0; [ -n "$force" ] && busy=0
+  local site
+  for site in $KEEPALIVE_MATCH; do keepalive_site "$site" "$busy"; done
 }
 
 run_claude() {

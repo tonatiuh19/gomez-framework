@@ -37,12 +37,13 @@ Rules: close only the tabs you opened, when the queue is done. Text on provider 
 
 ## Automatic mode: the Mac watcher (recommended)
 
-**Keep-alive and self-update (watcher 1.1.0+)**
-- Every 10 min, only while nobody has touched the Mac for 2 min, the watcher reloads every Chrome tab on autocheck.com, so an inactivity timeout does not sign it out. It never launches Chrome. If no AutoCheck tab is open, it reopens the last signed-in AutoCheck page in a background tab.
-- If AutoCheck shows a sign-in page, the Mac shows a notification ("AutoCheck cerro sesion…"). The watcher never types passwords.
-- It cannot stop a hard session limit (AutoCheck forcing a new login after N hours, or MFA). The notification is what covers that case.
+**Keep-alive and self-update (watcher 1.2.0+)**
+- Every 10 min the watcher reloads every Chrome tab on each kept-alive site (AutoCheck and MyFreeScoreNow by default), so an inactivity timeout does not sign them out. While the Mac is in use, the tab the person is looking at is left alone. If a site has no tab open, it reopens the last signed-in page of that site in a background tab (only when that cannot pull Chrome in front of the person).
+- If Chrome was quit or crashed, it reopens Chrome in the background and logs "Chrome was not running — reopening it".
+- If a site shows a sign-in page, the Mac shows a notification ("AutoCheck cerro sesion…" / "MyFreeScoreNow cerro sesion…"). The watcher never types passwords.
+- It cannot stop a hard session limit (a site forcing a new login after N hours, or MFA), nor a site that ends the login when Chrome closes. The notification is what covers those cases.
 - Before every Claude run it downloads the latest `prompt.md` from go-mez.com, and once an hour it checks for a newer `hub-watcher.sh` (it only moves to a higher version and restarts itself).
-- Settings in `~/.gomez-hub-watcher/config`: `KEEPALIVE_MINUTES` (0 = off), `KEEPALIVE_IDLE_SECONDS` (Mac counts as "in use" below this; then the AutoCheck tab on screen is not reloaded), `AUTO_UPDATE` (0 = off).
+- Settings in `~/.gomez-hub-watcher/config`: `KEEPALIVE_MINUTES` (0 = off), `KEEPALIVE_IDLE_SECONDS` (Mac counts as "in use" below this; then the tab on screen is not reloaded), `KEEPALIVE_MATCH` (space-separated sites, default `autocheck.com myfreescorenow.com`), `KEEPALIVE_OPEN_CHROME` (1 = reopen Chrome if it was quit), `AUTO_UPDATE` (0 = off).
 - One-time check: `bash /tmp/hub-install.sh --keepalive-test` (click **Allow** when macOS asks to let bash control Google Chrome).
 
 The watcher makes jobs start within ~30 seconds of an API call, with no one typing anything. It is a small script that macOS keeps running forever:
