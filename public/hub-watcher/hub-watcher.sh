@@ -8,7 +8,7 @@
 # (prompt.md before every run, this script hourly) from the hub.
 set -u
 
-WATCHER_VERSION="1.2.0"
+WATCHER_VERSION="1.3.0"
 HOME_DIR="${GOMEZ_HUB_HOME:-$HOME/.gomez-hub-watcher}"
 CONFIG="$HOME_DIR/config"
 PROMPT_FILE="$HOME_DIR/prompt.md"
@@ -35,6 +35,7 @@ KEEPALIVE_MINUTES="${KEEPALIVE_MINUTES:-10}"   # 0 disables the keep-alive
 KEEPALIVE_IDLE_SECONDS="${KEEPALIVE_IDLE_SECONDS:-120}"   # below this the Mac counts as in use: the tab on screen is not reloaded
 KEEPALIVE_MATCH="${KEEPALIVE_MATCH:-autocheck.com myfreescorenow.com}"   # sites kept signed in (space-separated)
 KEEPALIVE_OPEN_CHROME="${KEEPALIVE_OPEN_CHROME:-1}"   # reopen Chrome (in the background) if it was quit
+KEEP_AWAKE="${KEEP_AWAKE:-1}"   # 1 = keep the Mac from idle-sleeping while the watcher runs (built-in caffeinate)
 idle=0
 AUTO_UPDATE="${AUTO_UPDATE:-1}"
 SELF="$HOME_DIR/hub-watcher.sh"
@@ -238,6 +239,15 @@ fi
 echo $$ > "$LOCK/pid"
 trap 'rm -rf "$LOCK"; log "watcher stopped"; exit 0' INT TERM EXIT
 
+# Keep the Mac awake (idle sleep only; the display may still turn off) for as long as this
+# process lives. caffeinate -w exits by itself when the watcher stops. After a self-update
+# (exec keeps the same pid) the existing caffeinate is reused instead of starting a second one.
+if [ "$KEEP_AWAKE" = "1" ] && command -v caffeinate >/dev/null 2>&1; then
+  if ! pgrep -f "caffeinate -i -w $$\$" >/dev/null 2>&1; then
+    caffeinate -i -w $$ >/dev/null 2>&1 &
+    log "keep-awake: Mac idle sleep blocked while the watcher runs"
+  fi
+fi
 log "watcher $WATCHER_VERSION started (poll ${POLL_SECONDS}s, hub $HUB_URL)"
 failures=0
 while true; do
