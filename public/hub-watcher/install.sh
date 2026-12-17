@@ -93,9 +93,28 @@ cat > "$PLIST" <<PL
 </plist>
 PL
 
-launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
-launchctl bootstrap "gui/$(id -u)" "$PLIST"
-launchctl enable "gui/$(id -u)/$LABEL"
+# bootout returns before launchd has fully unloaded the old job; bootstrapping too
+# early fails with "Bootstrap failed: 5: Input/output error". Wait until it is gone,
+# then retry the bootstrap a few times.
+DOMAIN="gui/$(id -u)"
+launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true
+for _ in $(seq 1 20); do
+  launchctl print "$DOMAIN/$LABEL" >/dev/null 2>&1 || break
+  sleep 0.5
+done
+loaded=0
+for _ in 1 2 3 4 5; do
+  if launchctl bootstrap "$DOMAIN" "$PLIST" 2>/dev/null; then loaded=1; break; fi
+  # Already loaded (e.g. launchd re-registered it): restart it on the new files instead.
+  if launchctl print "$DOMAIN/$LABEL" >/dev/null 2>&1; then
+    launchctl kickstart -k "$DOMAIN/$LABEL" && loaded=1 && break
+  fi
+  sleep 2
+done
+if [ "$loaded" != 1 ]; then
+  echo "Could not start the watcher service. Run this installer again in a minute."; exit 1
+fi
+launchctl enable "$DOMAIN/$LABEL"
 echo "Installed. The watcher runs now and at every login."
 echo "Log:    tail -f $HOME_DIR/watcher.log"
 echo "Test:   bash $0 --test   (one Claude pass in front of you)"

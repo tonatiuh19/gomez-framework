@@ -8,7 +8,7 @@
 # (prompt.md before every run, this script hourly) from the hub.
 set -u
 
-WATCHER_VERSION="1.1.0"
+WATCHER_VERSION="1.1.1"
 HOME_DIR="${GOMEZ_HUB_HOME:-$HOME/.gomez-hub-watcher}"
 CONFIG="$HOME_DIR/config"
 PROMPT_FILE="$HOME_DIR/prompt.md"
@@ -98,28 +98,40 @@ keepalive() {
   if [ -z "$force" ]; then
     [ $((now - last_keepalive)) -ge $((KEEPALIVE_MINUTES * 60)) ] || return 0
     pgrep -xq "Google Chrome" || return 0            # never launch Chrome
-    [ "$idle" -ge "$KEEPALIVE_IDLE_SECONDS" ] || return 0   # the person is using the Mac: try later
   fi
+  # Runs on schedule whether or not the person is using the Mac (waiting for an idle Mac meant
+  # it never ran on a Mac in use, and AutoCheck timed out). While the Mac is in use, the tab the
+  # person is looking at (active tab of the front Chrome window, Chrome frontmost) is left alone.
+  local busy=1; [ "$idle" -ge "$KEEPALIVE_IDLE_SECONDS" ] && busy=0; [ -n "$force" ] && busy=0
   last_keepalive=$now
   local saved=""; [ -f "$STATE_URL" ] && saved="$(cat "$STATE_URL")"
   # Reload every AutoCheck tab (all windows). If none is open, reopen the last good page in a
   # background tab. Prints "url<TAB>title" per tab after the reload.
   local out
-  out="$(osascript - "$KEEPALIVE_MATCH" "$saved" 2>&1 <<'OSA'
+  out="$(osascript - "$KEEPALIVE_MATCH" "$saved" "$busy" 2>&1 <<'OSA'
 on run argv
   set needle to item 1 of argv
   set fallback to item 2 of argv
+  set busy to (item 3 of argv) is "1"
   set found to {}
+  set inUse to 0
   tell application "Google Chrome"
+    set skipTab to missing value
+    if busy and frontmost and (count of windows) > 0 then set skipTab to id of active tab of window 1
     repeat with w in windows
       repeat with t in tabs of w
         if (URL of t) contains needle then
-          reload t
-          set end of found to t
+          if skipTab is not missing value and (id of t) is skipTab then
+            set inUse to inUse + 1
+          else
+            reload t
+            set end of found to t
+          end if
         end if
       end repeat
     end repeat
-    if (count of found) is 0 and fallback is not "" and (count of windows) > 0 then
+    if (count of found) is 0 and inUse > 0 then return "IN_USE"
+    if (count of found) is 0 and fallback is not "" and not busy and (count of windows) > 0 then
       set t to make new tab at end of tabs of window 1 with properties {URL:fallback}
       set end of found to t
     end if
@@ -136,6 +148,7 @@ end run
 OSA
 )" || { log "keep-alive: Chrome automation failed: $(printf '%s' "$out" | head -c 200)"; return 0; }
   if [ -z "$out" ]; then log "keep-alive: no AutoCheck tab open"; return 0; fi
+  if [ "$out" = "IN_USE" ]; then return 0; fi   # the person is on the AutoCheck tab right now
   local signed_out=0 good_url=""
   while IFS=$'\t' read -r url title; do
     [ -z "$url" ] && continue
@@ -155,7 +168,7 @@ OSA
   else
     [ "$logged_out_notified" = "1" ] && log "keep-alive: AutoCheck signed in again"
     logged_out_notified=0
-    log "keep-alive: AutoCheck tab refreshed (idle ${idle}s)"
+    log "keep-alive: AutoCheck tab refreshed (idle ${idle}s, in use: $busy)"
   fi
 }
 
