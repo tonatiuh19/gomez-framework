@@ -7,6 +7,7 @@ import crypto from "node:crypto";
 import { describe, expect, it } from "vitest";
 import {
   hubComputeAutoCheckFlags,
+  hubParseWatcherSessions,
   hubComputeVehicleSignals,
   hubDecrypt,
   hubEncrypt,
@@ -429,5 +430,15 @@ describe("hubComputeAutoCheckFlags (real RAV4 pull, 2026-12-16)", () => {
       buybackEligible: null,
     });
     expect(hubComputeAutoCheckFlags(null).titleBrandClean).toBeNull();
+  });
+});
+
+describe("hubParseWatcherSessions", () => {
+  it("keeps enabled providers with observable states only", () => {
+    expect(hubParseWatcherSessions("autocheck=ok", ["autocheck"])).toEqual({ autocheck: "ok" });
+    expect(hubParseWatcherSessions(" AutoCheck = login_required , mfsn=ok", ["autocheck"])).toEqual({ autocheck: "login_required" });
+    expect(hubParseWatcherSessions("autocheck=unknown", ["autocheck"])).toEqual({});
+    expect(hubParseWatcherSessions("", ["autocheck"])).toEqual({});
+    expect(hubParseWatcherSessions("garbage", ["autocheck"])).toEqual({});
   });
 });

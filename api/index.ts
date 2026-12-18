@@ -3468,6 +3468,19 @@ function hubYesNo(v: unknown): boolean | null {
 }
 
 /** Reads v1 fields first and falls back to v0-draft `sections` headings, so older reports get flags too. */
+/**
+ * Parses the watcher's `X-Watcher-Sessions` header ("autocheck=ok, mfsn=login_required").
+ * Only enabled providers and the two states the watcher can actually observe are kept.
+ */
+export function hubParseWatcherSessions(header: string, enabled: readonly string[]): Record<string, "ok" | "login_required"> {
+  const out: Record<string, "ok" | "login_required"> = {};
+  for (const part of String(header || "").slice(0, 400).split(/[,;]/)) {
+    const [k, v] = part.split("=").map((x) => (x || "").trim().toLowerCase());
+    if (k && enabled.includes(k) && (v === "ok" || v === "login_required")) out[k] = v;
+  }
+  return out;
+}
+
 export function hubComputeAutoCheckFlags(data: unknown): HubAutoCheckFlags {
   const d = (data && typeof data === "object" ? data : {}) as Record<string, any>;
   const sec = (d.sections && typeof d.sections === "object" ? d.sections : {}) as Record<string, any>;
@@ -7535,10 +7548,20 @@ ${emailButton(`${siteOrigin()}/admin/tasks?open=${opts.publicId}`, "Open task")}
     if (name === "hub_agent_checkin") {
       if (!agentId) return { ok: false, error: "agentId is required." };
       const sessionsIn = args.sessions && typeof args.sessions === "object" ? (args.sessions as Record<string, unknown>) : {};
+      // "unknown" (Claude could not verify) never overwrites a state the watcher or a
+      // previous check-in actually observed.
+      const [prevRows] = await getPool().query<RowDataPacket[]>(
+        `SELECT sessions_json FROM hub_agents WHERE agent_id = ? LIMIT 1`,
+        [agentId],
+      );
+      const prevSessions = prevRows[0] ? hubJsonCol<Record<string, string>>(prevRows[0].sessions_json, {}) : {};
       const sessions: Record<string, string> = {};
       for (const p of enabled) {
         const v = str(sessionsIn[p]);
         sessions[p] = ["ok", "login_required", "unknown"].includes(v) ? v : "unknown";
+        if (sessions[p] === "unknown" && (prevSessions[p] === "ok" || prevSessions[p] === "login_required")) {
+          sessions[p] = prevSessions[p];
+        }
       }
       await getPool().execute(
         `INSERT INTO hub_agents (agent_id, admin_id, last_seen_at, sessions_json, app_version)
@@ -7762,6 +7785,29 @@ ${emailButton(`${siteOrigin()}/admin/tasks?open=${opts.publicId}`, "Open task")}
         [agentId, version],
       );
       const enabled = hubEnabledProviders();
+      // Sign-in state the watcher saw in Chrome (keep-alive / auto-login). Stored only when it
+      // changes, with an event, so the hub knows the minute a provider logs out or back in.
+      const observed = hubParseWatcherSessions(str(req.headers["x-watcher-sessions"]), enabled);
+      if (Object.keys(observed).length) {
+        const [cur] = await getPool().query<RowDataPacket[]>(
+          `SELECT sessions_json FROM hub_agents WHERE agent_id = ? LIMIT 1`,
+          [agentId],
+        );
+        const prev = cur[0] ? hubJsonCol<Record<string, string>>(cur[0].sessions_json, {}) : {};
+        const changed = Object.entries(observed).filter(([p, v]) => prev[p] !== v);
+        if (changed.length) {
+          const next = { ...prev, ...observed };
+          await getPool().execute(`UPDATE hub_agents SET sessions_json = ? WHERE agent_id = ?`, [JSON.stringify(next), agentId]);
+          for (const [provider, to] of changed) {
+            await hubEvent({
+              actorType: "agent",
+              actorId: agentId,
+              action: "agent.session_changed",
+              meta: { provider, from: prev[provider] ?? null, to, source: "watcher" },
+            });
+          }
+        }
+      }
       const pending: Record<string, number> = {};
       for (const p of enabled) pending[p] = 0;
       for (const r of await hubQueueOrder(enabled, 1000)) pending[String(r.provider)] = (pending[String(r.provider)] || 0) + 1;

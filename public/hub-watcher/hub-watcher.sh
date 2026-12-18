@@ -8,7 +8,7 @@
 # (prompt.md before every run, this script hourly) from the hub.
 set -u
 
-WATCHER_VERSION="1.3.0"
+WATCHER_VERSION="1.4.0"
 HOME_DIR="${GOMEZ_HUB_HOME:-$HOME/.gomez-hub-watcher}"
 CONFIG="$HOME_DIR/config"
 PROMPT_FILE="$HOME_DIR/prompt.md"
@@ -36,15 +36,36 @@ KEEPALIVE_IDLE_SECONDS="${KEEPALIVE_IDLE_SECONDS:-120}"   # below this the Mac c
 KEEPALIVE_MATCH="${KEEPALIVE_MATCH:-autocheck.com myfreescorenow.com}"   # sites kept signed in (space-separated)
 KEEPALIVE_OPEN_CHROME="${KEEPALIVE_OPEN_CHROME:-1}"   # reopen Chrome (in the background) if it was quit
 KEEP_AWAKE="${KEEP_AWAKE:-1}"   # 1 = keep the Mac from idle-sleeping while the watcher runs (built-in caffeinate)
+AUTO_LOGIN="${AUTO_LOGIN:-1}"   # 1 = sign back in to AutoCheck with the login saved in the macOS Keychain (install.sh --set-autocheck-login)
+AUTO_LOGIN_MINUTES="${AUTO_LOGIN_MINUTES:-30}"   # at most one attempt per this many minutes
+AUTO_LOGIN_MAX_FAILURES="${AUTO_LOGIN_MAX_FAILURES:-3}"   # then stop trying until a person signs in (avoids locking the account)
+KEYCHAIN_SERVICE="gomez-hub-autocheck"
 idle=0
 AUTO_UPDATE="${AUTO_UPDATE:-1}"
 SELF="$HOME_DIR/hub-watcher.sh"
 
 
+# Sign-in state the keep-alive last saw per hub provider, reported to the hub on every poll.
+# Files older than 30 min are not reported (the state is no longer known).
+SESSION_PROVIDERS="autocheck.com=autocheck"
+session_header() {
+  local pair site provider f st h=""
+  for pair in $SESSION_PROVIDERS; do
+    site="${pair%%=*}"; provider="${pair#*=}"; f="$HOME_DIR/session.$site"
+    [ -f "$f" ] || continue
+    [ $(( $(date +%s) - $(stat -f %m "$f" 2>/dev/null || echo 0) )) -le 1800 ] || continue
+    st="$(cat "$f")"
+    case "$st" in ok|login_required) h="${h:+$h,}$provider=$st" ;; esac
+  done
+  printf '%s' "$h"
+}
+set_session() { printf '%s' "$2" > "$HOME_DIR/session.$1"; }
+
 poll() {
   curl -sS --max-time 20 \
     -H "Authorization: Bearer $WATCHER_TOKEN" \
     -H "X-Watcher-Version: $WATCHER_VERSION" \
+    -H "X-Watcher-Sessions: $(session_header)" \
     "$HUB_URL/api/hub/v1/agent/poll"
 }
 
@@ -169,14 +190,120 @@ OSA
   if [ -n "$good_url" ]; then printf '%s' "$good_url" > "$state"; fi
   if [ "$signed_out" = "1" ] && [ -z "$good_url" ]; then
     log "keep-alive: $label shows a sign-in page"
+    if [ "$site" = "autocheck.com" ] && autologin; then
+      set_session "$site" ok
+      if [ -f "$flag" ]; then rm -f "$flag"; fi
+      return 0
+    fi
+    set_session "$site" login_required
     if [ ! -f "$flag" ]; then
       notify "$label cerro sesion. Inicia sesion en Chrome para que los reportes sigan."
       : > "$flag"
     fi
   else
+    set_session "$site" ok
+    rm -f "$HOME_DIR/autologin.failures"
     if [ -f "$flag" ]; then log "keep-alive: $label signed in again"; rm -f "$flag"; fi
     log "keep-alive: $label tab refreshed (idle ${idle}s, in use: $busy)"
   fi
+}
+
+# ---------- AutoCheck auto-login ----------
+# The login lives in the macOS Keychain (service gomez-hub-autocheck, accounts customer_id,
+# username, password), saved by `install.sh --set-autocheck-login`. It is read inside the
+# AppleScript (JXA) process, so it never appears in a command line, the log or the hub.
+# Needs Chrome → View → Developer → Allow JavaScript from Apple Events.
+# Returns 0 only when the sign-in page is gone after submitting.
+autologin() {
+  [ "$AUTO_LOGIN" = "1" ] || return 1
+  security find-generic-password -s "$KEYCHAIN_SERVICE" -a password >/dev/null 2>&1 || {
+    log "auto-login: no AutoCheck login saved (run install.sh --set-autocheck-login)"; return 1; }
+  local fails=0 last=0 now; now=$(date +%s)
+  [ -f "$HOME_DIR/autologin.failures" ] && fails="$(cat "$HOME_DIR/autologin.failures")"
+  [ -f "$HOME_DIR/autologin.last" ] && last="$(cat "$HOME_DIR/autologin.last")"
+  if [ "${fails:-0}" -ge "$AUTO_LOGIN_MAX_FAILURES" ]; then
+    log "auto-login: paused after $fails failed attempts — a person must sign in once"; return 1
+  fi
+  if [ $((now - ${last:-0})) -lt $((AUTO_LOGIN_MINUTES * 60)) ]; then return 1; fi
+  printf '%s' "$now" > "$HOME_DIR/autologin.last"
+  local res
+  res="$(osascript -l JavaScript - "$KEYCHAIN_SERVICE" 2>&1 <<'JXA'
+function run(argv) {
+  var svc = argv[0];
+  var app = Application.currentApplication(); app.includeStandardAdditions = true;
+  function kc(acct) {
+    try { return app.doShellScript("security find-generic-password -w -s " + svc + " -a " + acct); } catch (e) { return ""; }
+  }
+  var host = /^https:\/\/([a-z0-9-]+\.)*autocheck\.com(\/|$)/i;
+  var signin = /login|log in|sign ?in|signin|session (has )?expired/i;
+  var chrome = Application("Google Chrome");
+  var tab = null;
+  var ws = chrome.windows();
+  for (var i = 0; i < ws.length && !tab; i++) {
+    var ts = ws[i].tabs();
+    for (var j = 0; j < ts.length; j++) {
+      var u = ts[j].url(), t = ts[j].title();
+      if (host.test(u) && signin.test(u + " " + t)) { tab = ts[j]; break; }
+    }
+  }
+  if (!tab) return "no_signin_tab";
+  var cfg = { customerId: kc("customer_id"), username: kc("username"), password: kc("password") };
+  if (!cfg.password) return "no_password";
+  var js = "(function(c){" +
+    "var vis=function(e){return e&&e.offsetParent!==null&&!e.disabled&&!e.readOnly;};" +
+    "if(document.querySelector('iframe[src*=captcha],.g-recaptcha,.h-captcha,[data-sitekey]'))return 'captcha';" +
+    "var pw=[].slice.call(document.querySelectorAll('input[type=password]')).filter(vis)[0];" +
+    "if(!pw){return /code|verif|one-time|two-step|2-step|authenticat/i.test(document.body.innerText||document.body.textContent)?'mfa':'no_form';}" +
+    "var form=pw.form||document;" +
+    "var texts=[].slice.call(form.querySelectorAll('input:not([type]),input[type=text],input[type=email],input[type=tel],input[type=number]')).filter(vis);" +
+    "var lbl=function(e){return ((e.name||'')+' '+(e.id||'')+' '+(e.placeholder||'')+' '+(e.getAttribute('aria-label')||'')+' '+((e.labels&&e.labels[0]&&e.labels[0].textContent)||'')).toLowerCase();};" +
+    "var cust=texts.filter(function(e){return /customer|client|account|company/.test(lbl(e));})[0];" +
+    "var user=texts.filter(function(e){return e!==cust&&/user|login|email/.test(lbl(e));})[0];" +
+    "if(!cust&&!user){if(texts.length>=2){cust=texts[0];user=texts[1];}else if(texts.length===1){user=texts[0];}}" +
+    "else if(!user){user=texts.filter(function(e){return e!==cust;})[0];}" +
+    "var setv=function(el,v){var d=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value');d.set.call(el,v);" +
+    "el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}));};" +
+    "if(cust&&c.customerId)setv(cust,c.customerId);if(user&&c.username)setv(user,c.username);setv(pw,c.password);" +
+    "var btn=form.querySelector('button[type=submit],input[type=submit]')||[].slice.call(form.querySelectorAll('button,a')).filter(function(b){return /sign ?in|log ?in/i.test(b.textContent);})[0];" +
+    "if(btn){btn.click();}else if(pw.form){pw.form.requestSubmit?pw.form.requestSubmit():pw.form.submit();}else{return 'no_submit';}" +
+    "return 'submitted';})(" + JSON.stringify(cfg) + ")";
+  var r;
+  try { r = tab.execute({ javascript: js }); }
+  catch (e) { return /JavaScript|Apple Events/i.test(String(e)) ? "js_disabled" : "error: " + String(e).slice(0, 120); }
+  if (r !== "submitted") return String(r);
+  delay(10);
+  var u2 = tab.url(), t2 = tab.title();
+  if (!host.test(u2)) return "left_autocheck";
+  if (signin.test(u2 + " " + t2)) {
+    var mfa = tab.execute({ javascript: "/code|verif|one-time|two-step|2-step|authenticat/i.test(document.body.innerText||document.body.textContent)&&!document.querySelector('input[type=password]')?'mfa':'still_signin'" });
+    return String(mfa);
+  }
+  return "ok";
+}
+JXA
+)"
+  res="$(printf '%s' "$res" | tr -s '\n\r' ' ' | head -c 200)"
+  case "$res" in
+    ok)
+      rm -f "$HOME_DIR/autologin.failures"
+      log "auto-login: AutoCheck signed in again"
+      notify "AutoCheck: sesion iniciada de nuevo automaticamente."
+      return 0 ;;
+    mfa|captcha)
+      printf '%s' "$AUTO_LOGIN_MAX_FAILURES" > "$HOME_DIR/autologin.failures"
+      log "auto-login: AutoCheck asked for $res — a person must sign in"
+      notify "AutoCheck pide codigo de verificacion. Inicia sesion en Chrome."
+      return 1 ;;
+    js_disabled)
+      log "auto-login: Chrome blocks scripts — enable Chrome > View > Developer > Allow JavaScript from Apple Events"
+      notify "Activa en Chrome: Ver > Opciones para desarrolladores > Permitir JavaScript de Apple Events."
+      return 1 ;;
+    no_signin_tab|no_password) log "auto-login: skipped ($res)"; return 1 ;;
+    *)
+      fails=$(( ${fails:-0} + 1 )); printf '%s' "$fails" > "$HOME_DIR/autologin.failures"
+      log "auto-login: failed ($res), attempt $fails of $AUTO_LOGIN_MAX_FAILURES"
+      return 1 ;;
+  esac
 }
 
 keepalive() {

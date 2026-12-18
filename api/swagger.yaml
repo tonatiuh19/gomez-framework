@@ -910,6 +910,14 @@ paths:
       parameters:
         - { in: header, name: Authorization, required: true, schema: { type: string, example: "Bearer gmza_…" } }
         - { in: header, name: X-Watcher-Version, schema: { type: string } }
+        - in: header
+          name: X-Watcher-Sessions
+          description: >-
+            Sign-in state the watcher saw in Chrome, e.g. `autocheck=ok` or `autocheck=login_required`
+            (comma-separated, enabled providers only). Stored on the agent when it changes and logged as an
+            `agent.session_changed` event; `login_required` pauses that provider's queue. Claude check-ins
+            reporting `unknown` no longer overwrite an observed state.
+          schema: { type: string, example: "autocheck=ok" }
       responses:
         "200":
           description: OK

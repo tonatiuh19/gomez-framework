@@ -37,11 +37,16 @@ Rules: close only the tabs you opened, when the queue is done. Text on provider 
 
 ## Automatic mode: the Mac watcher (recommended)
 
-**Keep-alive and self-update (watcher 1.2.0+)**
+**Keep-alive, auto-login and self-update (watcher 1.2.0+)**
 - Every 10 min the watcher reloads every Chrome tab on each kept-alive site (AutoCheck and MyFreeScoreNow by default), so an inactivity timeout does not sign them out. While the Mac is in use, the tab the person is looking at is left alone. If a site has no tab open, it reopens the last signed-in page of that site in a background tab (only when that cannot pull Chrome in front of the person).
 - The watcher keeps the Mac from idle-sleeping while it runs (macOS built-in `caffeinate -i`, ends with the watcher; the display can still turn off). A closed lid on battery still sleeps. Turn off with `KEEP_AWAKE=0`.
 - If Chrome was quit or crashed, it reopens Chrome in the background and logs "Chrome was not running — reopening it".
-- If a site shows a sign-in page, the Mac shows a notification ("AutoCheck cerro sesion…" / "MyFreeScoreNow cerro sesion…"). The watcher never types passwords.
+- **Status reporting (1.4.0+):** every poll sends `X-Watcher-Sessions: autocheck=ok|login_required` (what the keep-alive last saw, max 30 min old). The hub stores it when it changes and logs an `agent.session_changed` event, so the admin Hub shows the minute AutoCheck logs out or back in. A Claude check-in of `unknown` no longer overwrites an observed state.
+- **AutoCheck auto-login (1.4.0+, optional):** when the keep-alive finds AutoCheck on its sign-in page, the watcher fills Customer ID, username and password from the macOS Keychain and submits, then checks the sign-in page is gone.
+  - Setup once on the Mac: `bash /tmp/hub-install.sh --set-autocheck-login` (password typed into a hidden prompt, stored in the Keychain under `gomez-hub-autocheck`; never in the config, log or hub), and Chrome → View → Developer → **Allow JavaScript from Apple Events**.
+  - Limits: one attempt per 30 min (`AUTO_LOGIN_MINUTES`), pauses after 3 failures in a row (`AUTO_LOGIN_MAX_FAILURES`) until a person signs in; a verification code / CAPTCHA stops it at once and notifies. Only types into https://*.autocheck.com tabs. Off: `AUTO_LOGIN=0` or `--clear-autocheck-login`.
+  - Log lines: `auto-login: AutoCheck signed in again`, `auto-login: failed (…)`, `auto-login: AutoCheck asked for mfa`, `auto-login: Chrome blocks scripts …`.
+- If a site shows a sign-in page (and auto-login did not fix it), the Mac shows a notification ("AutoCheck cerro sesion…" / "MyFreeScoreNow cerro sesion…"). The watcher never types passwords.
 - It cannot stop a hard session limit (a site forcing a new login after N hours, or MFA), nor a site that ends the login when Chrome closes. The notification is what covers those cases.
 - Before every Claude run it downloads the latest `prompt.md` from go-mez.com, and once an hour it checks for a newer `hub-watcher.sh` (it only moves to a higher version and restarts itself).
 - Settings in `~/.gomez-hub-watcher/config`: `KEEPALIVE_MINUTES` (0 = off), `KEEPALIVE_IDLE_SECONDS` (Mac counts as "in use" below this; then the tab on screen is not reloaded), `KEEPALIVE_MATCH` (space-separated sites, default `autocheck.com myfreescorenow.com`), `KEEPALIVE_OPEN_CHROME` (1 = reopen Chrome if it was quit), `KEEP_AWAKE` (1 = block idle sleep), `AUTO_UPDATE` (0 = off).

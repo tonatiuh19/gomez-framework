@@ -314,6 +314,9 @@ describe.runIf(runDb)("Report Hub — full flow (DB, HUB_DB_TESTS=1)", () => {
     const listed = await callTool("hub_jobs_list", { provider: "autocheck" });
     expect(listed.body.result.paused).toContain("autocheck");
     expect(listed.body.result.pausedNote).toMatch(/hub_agent_checkin/);
+    // A check-in that could not verify ("unknown") keeps the observed logout.
+    const unk = await callTool("hub_agent_checkin", { agentId, sessions: { autocheck: "unknown" } });
+    expect(unk.body.result.sessions.autocheck).toBe("login_required");
 
     await callTool("hub_agent_checkin", { agentId, sessions: { autocheck: "ok" } });
     const resumed = await callTool("hub_jobs_claim", { agentId, provider: "autocheck" });
@@ -419,6 +422,15 @@ describe.runIf(runDb)("Report Hub — full flow (DB, HUB_DB_TESTS=1)", () => {
     expect(poll.status).toBe(200);
     expect(poll.body).toMatchObject({ agentId, run: true, reason: "jobs_waiting" });
     expect(poll.body.pending.autocheck).toBeGreaterThanOrEqual(1);
+    // The watcher reports the sign-in state it saw; it is stored on the agent only when it changes.
+    const sess = (v: string) =>
+      request(app).get("/api/hub/v1/agent/poll").set("Authorization", `Bearer ${token}`).set("X-Watcher-Version", "test").set("X-Watcher-Sessions", `autocheck=${v}`);
+    expect((await sess("login_required")).status).toBe(200);
+    let ov = await request(app).get("/api/admin/hub/overview").set(admin());
+    expect(ov.body.agents.find((a: { agentId: string }) => a.agentId === agentId).sessions.autocheck).toBe("login_required");
+    expect((await sess("ok")).status).toBe(200);
+    ov = await request(app).get("/api/admin/hub/overview").set(admin());
+    expect(ov.body.agents.find((a: { agentId: string }) => a.agentId === agentId).sessions.autocheck).toBe("ok");
     expect((await request(app).get("/api/hub/v1/agent/poll").set("Authorization", `Bearer gmza_${"B".repeat(40)}`)).status).toBe(401);
     expect((await request(app).get("/api/admin/hub/overview").set("Authorization", `Bearer ${token}`)).status).toBe(401);
     expect((await request(app).get("/api/hub/v1/status").set("Authorization", `Bearer ${token}`)).status).toBe(401);
