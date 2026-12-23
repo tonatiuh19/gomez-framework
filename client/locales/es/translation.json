@@ -27,7 +27,8 @@
       "platform_owner": "Propietario de plataforma",
       "admin": "Admin"
     },
-    "hub": "Hub de reportes"
+    "hub": "Hub de reportes",
+    "social": "Redes sociales"
   },
   "adminLogin": {
     "heading": "Iniciar sesión en la Consola",
@@ -479,6 +480,108 @@
       "running": "Extrayendo",
       "oldest": "Más antiguo",
       "avgPull": "Promedio"
+    }
+  },
+  "social": {
+    "title": "Redes sociales",
+    "description": "Conecta las Páginas de Facebook y cuentas de Instagram de cada cliente, y crea, aprueba, programa y publica posts, carruseles, Reels e Historias.",
+    "dismiss": "Cerrar",
+    "refresh": "Actualizar",
+    "cancel": "Cancelar",
+    "create": "Crear",
+    "newPost": "Nueva publicación",
+    "workspace": {
+      "label": "Espacio",
+      "new": "Nuevo espacio",
+      "newHint": "Un espacio es un cliente o marca. Sus cuentas de Meta, publicaciones y reglas de aprobación se mantienen separadas.",
+      "name": "Nombre del cliente o marca",
+      "empty": "Crea un espacio para tu primer cliente o marca para empezar.",
+      "requireApproval": "Requiere aprobación"
+    },
+    "connect": {
+      "button": "Conectar Meta",
+      "again": "Conectar más / reconectar",
+      "success": "Se conectaron {{count}} cuenta(s) de Meta.",
+      "none": "Meta se conectó, pero no se compartió ninguna Página de Facebook. Intenta de nuevo y selecciona al menos una Página (y su cuenta de Instagram)."
+    },
+    "accounts": {
+      "title": "Cuentas conectadas",
+      "hint": "Instagram debe ser cuenta de Empresa o Creador vinculada a una Página de Facebook.",
+      "empty": "Aún no hay cuentas conectadas. Pide al dueño del espacio que conecte Meta.",
+      "emptyOwner": "Da clic en \"Conectar Meta\", entra con el Facebook del cliente y selecciona sus Páginas y cuentas de Instagram.",
+      "active": "Conectada",
+      "reconnect": "Necesita reconectar",
+      "disconnect": "Desconectar",
+      "disconnectConfirm": "¿Desconectar {{name}}? Las publicaciones pendientes de esta cuenta se cancelarán."
+    },
+    "posts": {
+      "title": "Publicaciones",
+      "empty": "Aún no hay publicaciones.",
+      "approve": "Aprobar",
+      "reject": "Regresar",
+      "retry": "Reintentar",
+      "edit": "Editar",
+      "delete": "Eliminar",
+      "deleteConfirm": "¿Eliminar esta publicación?",
+      "view": "Ver en la red"
+    },
+    "status": {
+      "draft": "Borrador",
+      "pending_approval": "Por aprobar",
+      "scheduled": "Programada",
+      "publishing": "Publicando",
+      "published": "Publicada",
+      "partially_failed": "Falló en parte",
+      "failed": "Falló",
+      "canceled": "Cancelada"
+    },
+    "types": {
+      "post": "Post",
+      "carousel": "Carrusel",
+      "reel": "Reel",
+      "story": "Historia"
+    },
+    "typeHints": {
+      "post": "Una imagen o video (Facebook también permite texto o enlace). Instagram necesita una imagen.",
+      "carousel": "De 2 a 10 imágenes (Instagram también permite videos).",
+      "reel": "Un video vertical (9:16, se recomienda hasta 90 s).",
+      "story": "Una imagen o video vertical (9:16)."
+    },
+    "composer": {
+      "title": "Nueva publicación",
+      "editTitle": "Editar publicación",
+      "hint": "Elige las cuentas, agrega medios y texto, y publica ahora o prográmala.",
+      "needsApproval": "Este espacio requiere aprobación: un dueño debe aprobarla antes de publicarse.",
+      "type": "Tipo",
+      "accounts": "Publicar en",
+      "media": "Medios",
+      "add": "Agregar",
+      "uploading": "Subiendo…",
+      "removeMedia": "Quitar",
+      "igJpeg": "Instagram solo acepta imágenes JPEG.",
+      "caption": "Texto",
+      "link": "Enlace (solo Facebook)",
+      "when": "Publicar el (tu hora local)",
+      "saveDraft": "Guardar borrador",
+      "publishNow": "Publicar ahora",
+      "schedule": "Programar",
+      "submitApproval": "Enviar a aprobación"
+    },
+    "saved": {
+      "default": "Publicación guardada.",
+      "draft": "Borrador guardado.",
+      "pending_approval": "Enviada a aprobación.",
+      "scheduled": "Publicación programada.",
+      "publishing": "Publicando… los estados se actualizan solos.",
+      "published": "Publicada.",
+      "partially_failed": "Se publicó en algunas cuentas; revisa los errores.",
+      "failed": "No se pudo publicar; revisa el error en la publicación."
+    },
+    "notConfigured": {
+      "title": "Falta configurar el servidor antes de conectar Meta:",
+      "meta": "META_APP_ID y META_APP_SECRET (app de desarrollador de Meta)",
+      "keys": "SOCIAL_KEYS_JSON y SOCIAL_ACTIVE_KEY_ID (cifrado de tokens)",
+      "blob": "BLOB_READ_WRITE_TOKEN (almacenamiento de medios)"
     }
   }
 }

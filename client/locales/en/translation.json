@@ -27,7 +27,8 @@
       "platform_owner": "Platform owner",
       "admin": "Admin"
     },
-    "hub": "Report Hub"
+    "hub": "Report Hub",
+    "social": "Social"
   },
   "adminLogin": {
     "heading": "Sign in to Console",
@@ -479,6 +480,108 @@
       "running": "Pulling now",
       "oldest": "Oldest waiting",
       "avgPull": "Avg pull"
+    }
+  },
+  "social": {
+    "title": "Social",
+    "description": "Connect each client's Facebook Pages and Instagram accounts, then create, approve, schedule and publish posts, carousels, Reels and Stories.",
+    "dismiss": "Dismiss",
+    "refresh": "Refresh",
+    "cancel": "Cancel",
+    "create": "Create",
+    "newPost": "New post",
+    "workspace": {
+      "label": "Workspace",
+      "new": "New workspace",
+      "newHint": "A workspace is one client or brand. Its Meta accounts, posts and approval rules are kept separate.",
+      "name": "Client or brand name",
+      "empty": "Create a workspace for your first client or brand to get started.",
+      "requireApproval": "Require approval"
+    },
+    "connect": {
+      "button": "Connect Meta",
+      "again": "Connect more / reconnect",
+      "success": "Connected {{count}} account(s) from Meta.",
+      "none": "Meta connected, but no Facebook Pages were shared. Try again and select at least one Page (and its Instagram account)."
+    },
+    "accounts": {
+      "title": "Connected accounts",
+      "hint": "Instagram must be a Business or Creator account linked to a Facebook Page.",
+      "empty": "No accounts connected yet. Ask the workspace owner to connect Meta.",
+      "emptyOwner": "Click \"Connect Meta\", sign in with the client's Facebook and select their Pages and Instagram accounts.",
+      "active": "Connected",
+      "reconnect": "Needs reconnecting",
+      "disconnect": "Disconnect",
+      "disconnectConfirm": "Disconnect {{name}}? Pending posts for this account will be canceled."
+    },
+    "posts": {
+      "title": "Posts",
+      "empty": "No posts yet.",
+      "approve": "Approve",
+      "reject": "Send back",
+      "retry": "Retry",
+      "edit": "Edit",
+      "delete": "Delete",
+      "deleteConfirm": "Delete this post?",
+      "view": "View on network"
+    },
+    "status": {
+      "draft": "Draft",
+      "pending_approval": "Needs approval",
+      "scheduled": "Scheduled",
+      "publishing": "Publishing",
+      "published": "Published",
+      "partially_failed": "Partly failed",
+      "failed": "Failed",
+      "canceled": "Canceled"
+    },
+    "types": {
+      "post": "Post",
+      "carousel": "Carousel",
+      "reel": "Reel",
+      "story": "Story"
+    },
+    "typeHints": {
+      "post": "One image or video (Facebook also allows text or link posts). Instagram needs one image.",
+      "carousel": "2 to 10 images (Instagram also allows videos).",
+      "reel": "One vertical video (9:16, up to 90 s recommended).",
+      "story": "One vertical image or video (9:16)."
+    },
+    "composer": {
+      "title": "New post",
+      "editTitle": "Edit post",
+      "hint": "Pick the accounts, add media and a caption, then publish now or schedule.",
+      "needsApproval": "This workspace requires approval: an owner must approve before it publishes.",
+      "type": "Type",
+      "accounts": "Publish to",
+      "media": "Media",
+      "add": "Add",
+      "uploading": "Uploading…",
+      "removeMedia": "Remove",
+      "igJpeg": "Instagram only accepts JPEG images.",
+      "caption": "Caption",
+      "link": "Link (Facebook only)",
+      "when": "Publish at (your local time)",
+      "saveDraft": "Save draft",
+      "publishNow": "Publish now",
+      "schedule": "Schedule",
+      "submitApproval": "Send for approval"
+    },
+    "saved": {
+      "default": "Post saved.",
+      "draft": "Draft saved.",
+      "pending_approval": "Sent for approval.",
+      "scheduled": "Post scheduled.",
+      "publishing": "Publishing… statuses update automatically.",
+      "published": "Published.",
+      "partially_failed": "Published on some accounts; check the errors.",
+      "failed": "Publishing failed; check the error on the post."
+    },
+    "notConfigured": {
+      "title": "Server setup needed before connecting Meta:",
+      "meta": "META_APP_ID and META_APP_SECRET (Meta developer app)",
+      "keys": "SOCIAL_KEYS_JSON and SOCIAL_ACTIVE_KEY_ID (token encryption)",
+      "blob": "BLOB_READ_WRITE_TOKEN (media storage)"
     }
   }
 }

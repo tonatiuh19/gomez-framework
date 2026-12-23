@@ -17,6 +17,7 @@ import {
   BookUser,
   MessageCircle,
   Lock,
+  Megaphone,
   Network,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -52,6 +53,7 @@ const NAV_ITEMS = [
     lockWhen: "conversations" as const,
   },
   { to: "/admin/mcp-consent", labelKey: "adminNav.mcp", icon: Plug },
+  { to: "/admin/social", labelKey: "adminNav.social", icon: Megaphone },
   { to: "/admin/hub", labelKey: "adminNav.hub", icon: Network },
 ] as const;
 

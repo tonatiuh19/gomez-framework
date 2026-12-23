@@ -5,6 +5,8 @@
 #        bash install.sh --keepalive-test   (refresh the AutoCheck tab once; allow Chrome control when asked)
 #        bash install.sh --set-autocheck-login   (save the AutoCheck login in the macOS Keychain for auto-login)
 #        bash install.sh --clear-autocheck-login (remove it; auto-login stops)
+#        bash install.sh --set-mfsn-login    (same for the MyFreeScoreNow affiliate portal)
+#        bash install.sh --clear-mfsn-login
 # Re-running it updates the watcher files and keeps the saved token.
 set -euo pipefail
 
@@ -25,7 +27,7 @@ done
 chmod 755 "$HOME_DIR/hub-watcher.sh"
 
 if [ "${1:-}" = "--keepalive-test" ]; then
-  echo "Refreshing the AutoCheck tab once. If macOS asks to allow control of Google Chrome, click Allow."
+  echo "Checking the AutoCheck and MyFreeScoreNow tabs once. If macOS asks to allow control of Google Chrome, click Allow."
   /bin/bash "$HOME_DIR/hub-watcher.sh" --keepalive-once
   exit $?
 fi
@@ -41,7 +43,7 @@ if [ "${1:-}" = "--set-autocheck-login" ]; then
   echo "Now type the AutoCheck password (it is not shown; macOS asks twice):"
   # -w as the last argument makes security prompt for it, so it never appears in a command line.
   security add-generic-password -U -s "$KC_SERVICE" -a password -w || { echo "Password not saved."; exit 1; }
-  rm -f "$HOME_DIR/autologin.failures" "$HOME_DIR/autologin.last"
+  rm -f "$HOME_DIR/autologin.autocheck.com.failures" "$HOME_DIR/autologin.autocheck.com.last"
   echo "Saved. Also enable in Chrome: View > Developer > Allow JavaScript from Apple Events."
   echo "Test now (AutoCheck tab on the sign-in page):  bash $0 --keepalive-test"
   exit 0
@@ -49,6 +51,25 @@ fi
 if [ "${1:-}" = "--clear-autocheck-login" ]; then
   for a in customer_id username password; do security delete-generic-password -s "$KC_SERVICE" -a "$a" >/dev/null 2>&1 || true; done
   echo "AutoCheck login removed from the Keychain. Auto-login is off."
+  exit 0
+fi
+
+KC_MFSN="gomez-hub-mfsn"
+if [ "${1:-}" = "--set-mfsn-login" ]; then
+  echo "Saving the MyFreeScoreNow affiliate portal login in this Mac's Keychain (encrypted; never sent to the hub)."
+  printf "MyFreeScoreNow email: "; read -r USERNAME_IN
+  [ -n "$USERNAME_IN" ] || { echo "Email is required."; exit 1; }
+  security add-generic-password -U -s "$KC_MFSN" -a username -w "$USERNAME_IN" >/dev/null
+  echo "Now type the MyFreeScoreNow password (it is not shown; macOS asks twice):"
+  security add-generic-password -U -s "$KC_MFSN" -a password -w || { echo "Password not saved."; exit 1; }
+  rm -f "$HOME_DIR/autologin.myfreescorenow.com.failures" "$HOME_DIR/autologin.myfreescorenow.com.last"
+  echo "Saved. Also enable in Chrome: View > Developer > Allow JavaScript from Apple Events."
+  echo "Test now:  bash $0 --keepalive-test"
+  exit 0
+fi
+if [ "${1:-}" = "--clear-mfsn-login" ]; then
+  for a in username password; do security delete-generic-password -s "$KC_MFSN" -a "$a" >/dev/null 2>&1 || true; done
+  echo "MyFreeScoreNow login removed from the Keychain. Its auto-login is off."
   exit 0
 fi
 
@@ -147,4 +168,4 @@ echo "Installed. The watcher runs now and at every login."
 echo "Log:    tail -f $HOME_DIR/watcher.log"
 echo "Test:   bash $0 --test   (one Claude pass in front of you)"
 echo "Keep-alive check:  bash $0 --keepalive-test"
-echo "Auto-login (optional):  bash $0 --set-autocheck-login"
+echo "Auto-login (optional):  bash $0 --set-autocheck-login   and   --set-mfsn-login"

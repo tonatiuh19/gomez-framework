@@ -437,6 +437,7 @@ describe("hubParseWatcherSessions", () => {
   it("keeps enabled providers with observable states only", () => {
     expect(hubParseWatcherSessions("autocheck=ok", ["autocheck"])).toEqual({ autocheck: "ok" });
     expect(hubParseWatcherSessions(" AutoCheck = login_required , mfsn=ok", ["autocheck"])).toEqual({ autocheck: "login_required" });
+    expect(hubParseWatcherSessions("autocheck=ok,mfsn=login_required", ["autocheck", "mfsn"])).toEqual({ autocheck: "ok", mfsn: "login_required" });
     expect(hubParseWatcherSessions("autocheck=unknown", ["autocheck"])).toEqual({});
     expect(hubParseWatcherSessions("", ["autocheck"])).toEqual({});
     expect(hubParseWatcherSessions("garbage", ["autocheck"])).toEqual({});

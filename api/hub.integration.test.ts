@@ -431,6 +431,11 @@ describe.runIf(runDb)("Report Hub — full flow (DB, HUB_DB_TESTS=1)", () => {
     expect((await sess("ok")).status).toBe(200);
     ov = await request(app).get("/api/admin/hub/overview").set(admin());
     expect(ov.body.agents.find((a: { agentId: string }) => a.agentId === agentId).sessions.autocheck).toBe("ok");
+    // MyFreeScoreNow is status-only: stored and shown, but it never pauses the queue.
+    const both = await sess("ok,mfsn=login_required");
+    expect(both.body.paused).toEqual({ autocheck: false });
+    ov = await request(app).get("/api/admin/hub/overview").set(admin());
+    expect(ov.body.agents.find((a: { agentId: string }) => a.agentId === agentId).sessions).toMatchObject({ autocheck: "ok", mfsn: "login_required" });
     expect((await request(app).get("/api/hub/v1/agent/poll").set("Authorization", `Bearer gmza_${"B".repeat(40)}`)).status).toBe(401);
     expect((await request(app).get("/api/admin/hub/overview").set("Authorization", `Bearer ${token}`)).status).toBe(401);
     expect((await request(app).get("/api/hub/v1/status").set("Authorization", `Bearer ${token}`)).status).toBe(401);

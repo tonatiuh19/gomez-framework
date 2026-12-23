@@ -51,6 +51,22 @@ import type {
   DiscoveryUsersData,
   DiscoveryWrapData,
   TeamListResponse,
+  SocialAccount,
+  SocialAccountStatus,
+  SocialAccountsResponse,
+  SocialConnectUrlResponse,
+  SocialMediaTokenResponse,
+  SocialMemberRole,
+  SocialNetwork,
+  SocialPost,
+  SocialPostResponse,
+  SocialPostStatus,
+  SocialPostType,
+  SocialPostsResponse,
+  SocialStatusResponse,
+  SocialTargetStatus,
+  SocialWorkspace,
+  SocialWorkspacesResponse,
 } from "../shared/api";
 
 // ============================================================================
@@ -3643,7 +3659,7 @@ export function hubComputeAlerts(input: {
       alerts.push({
         level: "critical",
         code: "login_required",
-        message: `${provider}: the Mac reports it is logged out. Jobs stay queued until someone logs in again.`,
+        message: `${provider}: the Mac reports it is logged out. Someone may need to log in again; any jobs for it stay queued until then.`,
       });
     }
   }
@@ -3676,6 +3692,158 @@ export function hubComputeAlerts(input: {
     alerts.push({ level: "warning", code: "dead_webhooks", message: `${input.deadWebhooks7d} webhook(s) could not be delivered in the last 7 days.` });
   }
   return alerts;
+}
+
+// ============================================================
+// SOCIAL (Meta) — pure helpers (exported for unit tests)
+// ============================================================
+
+/** Permissions asked for when the client clicks "Connect Meta" (when no Login-for-Business config id is set). */
+export const SOCIAL_META_SCOPES = [
+  "pages_show_list",
+  "pages_read_engagement",
+  "pages_manage_posts",
+  "business_management",
+  "instagram_basic",
+  "instagram_content_publish",
+] as const;
+
+export const SOCIAL_POST_TYPES = ["post", "carousel", "reel", "story"] as const;
+export const SOCIAL_IG_CAPTION_MAX = 2200;
+export const SOCIAL_FB_CAPTION_MAX = 63206;
+export const SOCIAL_IG_HASHTAG_MAX = 30;
+export const SOCIAL_IMAGE_MAX_BYTES = 8 * 1024 * 1024;
+export const SOCIAL_VIDEO_MAX_BYTES = 300 * 1024 * 1024;
+export const SOCIAL_IMAGE_TYPES = ["image/jpeg", "image/png"] as const;
+export const SOCIAL_VIDEO_TYPES = ["video/mp4", "video/quicktime"] as const;
+
+export interface SocialValidateInput {
+  postType: string;
+  caption: string;
+  linkUrl: string | null;
+  media: { kind: "image" | "video"; url: string; mimeType?: string | null }[];
+  networks: string[];
+}
+
+/** Returns a human-readable reason when Meta would reject this post, else null. */
+export function socialValidatePost(p: SocialValidateInput): string | null {
+  if (!(SOCIAL_POST_TYPES as readonly string[]).includes(p.postType)) return "Unknown post type.";
+  if (!p.networks.length) return "Pick at least one account.";
+  const fb = p.networks.includes("facebook");
+  const ig = p.networks.includes("instagram");
+  const images = p.media.filter((m) => m.kind === "image");
+  const videos = p.media.filter((m) => m.kind === "video");
+  for (const m of p.media) {
+    if (!/^https:\/\/\S+$/i.test(m.url)) return "Media must be public https URLs.";
+  }
+  if (ig && images.some((m) => m.mimeType && m.mimeType !== "image/jpeg")) {
+    return "Instagram only accepts JPEG images.";
+  }
+  const caption = p.caption || "";
+  if (ig && caption.length > SOCIAL_IG_CAPTION_MAX) return `Instagram captions are limited to ${SOCIAL_IG_CAPTION_MAX} characters.`;
+  if (fb && caption.length > SOCIAL_FB_CAPTION_MAX) return "Caption is too long for Facebook.";
+  if (ig && (caption.match(/(^|\s)#[^\s#]+/g) || []).length > SOCIAL_IG_HASHTAG_MAX) {
+    return `Instagram allows at most ${SOCIAL_IG_HASHTAG_MAX} hashtags.`;
+  }
+  if (p.linkUrl) {
+    if (!/^https?:\/\/\S+$/i.test(p.linkUrl)) return "Link must be a valid URL.";
+    if (p.postType !== "post" || p.media.length) return "A link can only be attached to a text post.";
+    if (ig) return "Instagram does not support link posts.";
+  }
+  switch (p.postType) {
+    case "post":
+      if (p.media.length > 1) return "Use a carousel for more than one media item.";
+      if (ig && images.length !== 1) return "An Instagram post needs exactly one image (use a Reel for video).";
+      if (!p.media.length && !caption.trim() && !p.linkUrl) return "Write a caption, add a link or add media.";
+      return null;
+    case "carousel":
+      if (p.media.length < 2 || p.media.length > 10) return "A carousel needs 2 to 10 media items.";
+      if (fb && videos.length) return "Facebook carousels support images only.";
+      return null;
+    case "reel":
+      if (videos.length !== 1 || images.length) return "A Reel needs exactly one video.";
+      return null;
+    case "story":
+      if (p.media.length !== 1) return "A Story needs exactly one image or video.";
+      return null;
+  }
+  return null;
+}
+
+/** OAuth `state`: base64url(payload).hmac — binds the callback to workspace + admin + expiry. */
+export function socialSignState(payload: { ws: string; admin: number; exp: number; n: string }, secret: string): string {
+  const body = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
+  const mac = crypto.createHmac("sha256", secret).update(body).digest("base64url");
+  return `${body}.${mac}`;
+}
+
+export function socialVerifyState(
+  state: string,
+  secret: string,
+  nowSec: number = Math.floor(Date.now() / 1000),
+): { ws: string; admin: number; exp: number; n: string } | null {
+  const [body, mac] = String(state || "").split(".");
+  if (!body || !mac) return null;
+  const expected = crypto.createHmac("sha256", secret).update(body).digest("base64url");
+  const a = Buffer.from(mac);
+  const b = Buffer.from(expected);
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+  try {
+    const p = JSON.parse(Buffer.from(body, "base64url").toString("utf8"));
+    if (typeof p?.ws !== "string" || typeof p?.admin !== "number" || typeof p?.exp !== "number") return null;
+    if (p.exp < nowSec) return null;
+    return p;
+  } catch {
+    return null;
+  }
+}
+
+/** How the worker should react to a Graph API error. */
+export function socialClassifyGraphError(e: { httpStatus?: number; code?: number; subcode?: number }): {
+  retryable: boolean;
+  reconnect: boolean;
+} {
+  const code = Number(e.code || 0);
+  // 190 = token invalid/expired; 102 = session; 10/200-299 = permission revoked.
+  if (code === 190 || code === 102 || code === 10 || (code >= 200 && code <= 299)) {
+    return { retryable: false, reconnect: true };
+  }
+  // Rate limits, transient platform errors, media not ready yet.
+  if ([1, 2, 4, 17, 32, 341, 613, 80001, 9004, 9007].includes(code)) return { retryable: true, reconnect: false };
+  if ((e.httpStatus || 0) >= 500 || !e.httpStatus) return { retryable: true, reconnect: false };
+  return { retryable: false, reconnect: false };
+}
+
+/** Retry delay after the n-th failed attempt: 1, 2, 4 … minutes, capped at 1 hour. */
+export function socialBackoffSeconds(attempts: number): number {
+  return Math.min(3600, 60 * 2 ** Math.max(0, attempts - 1));
+}
+
+export const SOCIAL_MAX_ATTEMPTS = 6;
+
+/** Post status from its targets' statuses. */
+export function socialRollupStatus(targets: string[]): "publishing" | "published" | "partially_failed" | "failed" | "canceled" {
+  if (!targets.length) return "failed";
+  if (targets.some((s) => s === "pending" || s === "processing")) return "publishing";
+  const pub = targets.filter((s) => s === "published").length;
+  const failed = targets.filter((s) => s === "failed").length;
+  if (pub === targets.length) return "published";
+  if (pub > 0) return "partially_failed";
+  if (failed > 0) return "failed";
+  return "canceled";
+}
+
+/** Status a new/edited post gets. Approval only applies to staff who are not workspace owners. */
+export function socialInitialStatus(opts: {
+  saveAsDraft: boolean;
+  publishNow: boolean;
+  scheduledAt: Date | null;
+  requireApproval: boolean;
+  isOwner: boolean;
+}): "draft" | "pending_approval" | "scheduled" {
+  if (opts.saveAsDraft || (!opts.publishNow && !opts.scheduledAt)) return "draft";
+  if (opts.requireApproval && !opts.isOwner) return "pending_approval";
+  return "scheduled";
 }
 
 export function hubLooksLikeApiKey(token: string | null | undefined): boolean {
@@ -6679,6 +6847,9 @@ ${emailButton(`${siteOrigin()}/admin/tasks?open=${opts.publicId}`, "Open task")}
     return raw.filter((p): p is HubProviderKey => p in HUB_PROVIDERS);
   }
 
+  /** Sites the watcher reports on without the hub pulling reports from them yet (status only). */
+  const HUB_MONITORED_SESSIONS = ["mfsn"] as const;
+
   function hubDeadlineHours(): number {
     const n = Number(process.env.HUB_JOB_DEADLINE_HOURS || 24);
     return Number.isFinite(n) && n >= 1 && n <= 168 ? n : 24;
@@ -7048,7 +7219,8 @@ ${emailButton(`${siteOrigin()}/admin/tasks?open=${opts.publicId}`, "Open task")}
       `SELECT sessions_json FROM hub_agents WHERE last_seen_at IS NOT NULL ORDER BY last_seen_at DESC LIMIT 1`,
     );
     const sessions = rows[0] ? hubJsonCol<Record<string, string>>(rows[0].sessions_json, {}) : {};
-    return new Set(Object.entries(sessions).filter(([, v]) => v === "login_required").map(([k]) => k));
+    // Only providers with a queue can be paused; status-only sites (MFSN) never affect jobs.
+    return new Set<string>(hubEnabledProviders().filter((p) => sessions[p] === "login_required"));
   }
 
   /** Average seconds from claim to completion over the last 50 real pulls. */
@@ -7556,6 +7728,8 @@ ${emailButton(`${siteOrigin()}/admin/tasks?open=${opts.publicId}`, "Open task")}
       );
       const prevSessions = prevRows[0] ? hubJsonCol<Record<string, string>>(prevRows[0].sessions_json, {}) : {};
       const sessions: Record<string, string> = {};
+      // Watcher-only sites: a Claude check-in never reports them, so keep what the watcher saw.
+      for (const p of HUB_MONITORED_SESSIONS) if (prevSessions[p]) sessions[p] = prevSessions[p];
       for (const p of enabled) {
         const v = str(sessionsIn[p]);
         sessions[p] = ["ok", "login_required", "unknown"].includes(v) ? v : "unknown";
@@ -7787,7 +7961,7 @@ ${emailButton(`${siteOrigin()}/admin/tasks?open=${opts.publicId}`, "Open task")}
       const enabled = hubEnabledProviders();
       // Sign-in state the watcher saw in Chrome (keep-alive / auto-login). Stored only when it
       // changes, with an event, so the hub knows the minute a provider logs out or back in.
-      const observed = hubParseWatcherSessions(str(req.headers["x-watcher-sessions"]), enabled);
+      const observed = hubParseWatcherSessions(str(req.headers["x-watcher-sessions"]), [...enabled, ...HUB_MONITORED_SESSIONS]);
       if (Object.keys(observed).length) {
         const [cur] = await getPool().query<RowDataPacket[]>(
           `SELECT sessions_json FROM hub_agents WHERE agent_id = ? LIMIT 1`,
@@ -11071,6 +11245,1073 @@ ${emailButton(`${siteOrigin()}/admin/login`, "Open admin login")}`,
       return res.status(500).json({ error: "Could not update watchers." });
     }
   });
+
+  // ============================================================
+  // SOCIAL (Meta) — workspaces, Meta connect, posts, publish worker
+  // ============================================================
+
+  function socialGraphVersion(): string {
+    const v = process.env.META_GRAPH_VERSION?.trim();
+    return v && /^v\d+\.\d+$/.test(v) ? v : "v24.0";
+  }
+
+  function socialMetaApp(): { appId: string; appSecret: string; configId: string | null } | null {
+    const appId = process.env.META_APP_ID?.trim();
+    const appSecret = process.env.META_APP_SECRET?.trim();
+    if (!appId || !appSecret) return null;
+    return { appId, appSecret, configId: process.env.META_LOGIN_CONFIG_ID?.trim() || null };
+  }
+
+  let socialKeyringCache: { raw: string; ring: Record<string, Buffer> } | null = null;
+  function socialCrypto(): { ring: Record<string, Buffer>; activeId: string } | null {
+    const raw = process.env.SOCIAL_KEYS_JSON?.trim();
+    const activeId = process.env.SOCIAL_ACTIVE_KEY_ID?.trim();
+    if (!raw || !activeId) return null;
+    try {
+      if (!socialKeyringCache || socialKeyringCache.raw !== raw) {
+        socialKeyringCache = { raw, ring: hubParseKeyring(raw) };
+      }
+    } catch (err) {
+      console.error("[social] SOCIAL_KEYS_JSON invalid", err instanceof Error ? err.message : err);
+      return null;
+    }
+    if (!socialKeyringCache.ring[activeId]) return null;
+    return { ring: socialKeyringCache.ring, activeId };
+  }
+
+  function socialSeal(plain: string): { blob: Buffer; keyId: string } {
+    const c = socialCrypto();
+    if (!c) throw new Error("social_not_configured");
+    return { blob: hubEncrypt(plain, c.ring[c.activeId]), keyId: c.activeId };
+  }
+
+  function socialOpen(blob: Buffer | null, keyId: string | null): string | null {
+    if (!blob || !keyId) return null;
+    const key = socialCrypto()?.ring[keyId];
+    if (!key) throw new Error(`social key ${keyId} not in SOCIAL_KEYS_JSON`);
+    return hubDecrypt(Buffer.from(blob), key).toString("utf8");
+  }
+
+  class MetaGraphError extends Error {
+    constructor(
+      message: string,
+      public httpStatus: number,
+      public code: number,
+      public subcode: number,
+    ) {
+      super(message);
+    }
+  }
+
+  /** Graph API call. Params go as form fields; token is always sent with appsecret_proof. */
+  async function metaGraph<T = Record<string, unknown>>(
+    method: "GET" | "POST" | "DELETE",
+    path: string,
+    params: Record<string, string | number | boolean | undefined | null>,
+    token: string | null,
+  ): Promise<T> {
+    const app = socialMetaApp();
+    const q = new URLSearchParams();
+    for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== null) q.set(k, String(v));
+    if (token) {
+      q.set("access_token", token);
+      if (app) q.set("appsecret_proof", crypto.createHmac("sha256", app.appSecret).update(token).digest("hex"));
+    }
+    const base = `https://graph.facebook.com/${socialGraphVersion()}/${path.replace(/^\/+/, "")}`;
+    let resp: globalThis.Response;
+    try {
+      resp =
+        method === "GET"
+          ? await fetch(`${base}?${q}`, { signal: AbortSignal.timeout(25_000) })
+          : await fetch(base, {
+              method,
+              body: q,
+              headers: { "Content-Type": "application/x-www-form-urlencoded" },
+              signal: AbortSignal.timeout(25_000),
+            });
+    } catch (err) {
+      throw new MetaGraphError(`Network error calling Meta: ${err instanceof Error ? err.message : "unknown"}`, 0, 0, 0);
+    }
+    const json = (await resp.json().catch(() => ({}))) as Record<string, any>;
+    if (!resp.ok || json.error) {
+      const e = json.error || {};
+      throw new MetaGraphError(
+        String(e.error_user_msg || e.message || `Meta returned HTTP ${resp.status}`).slice(0, 400),
+        resp.status,
+        Number(e.code || 0),
+        Number(e.error_subcode || 0),
+      );
+    }
+    return json as T;
+  }
+
+  /** Facebook resumable upload from a hosted file (Reels + video Stories). */
+  async function metaRuploadFromUrl(videoId: string, fileUrl: string, token: string): Promise<void> {
+    const resp = await fetch(`https://rupload.facebook.com/video-upload/${socialGraphVersion()}/${videoId}`, {
+      method: "POST",
+      headers: { Authorization: `OAuth ${token}`, file_url: fileUrl },
+      signal: AbortSignal.timeout(40_000),
+    });
+    const json = (await resp.json().catch(() => ({}))) as Record<string, any>;
+    if (!resp.ok || json.error || json.success === false) {
+      const e = json.error || json.debug_info || {};
+      throw new MetaGraphError(String(e.message || `Video upload failed (HTTP ${resp.status})`).slice(0, 400), resp.status, Number(e.code || 0), 0);
+    }
+  }
+
+  type SocialRole = "owner" | "editor" | "viewer";
+  const SOCIAL_ROLE_RANK: Record<SocialRole, number> = { viewer: 1, editor: 2, owner: 3 };
+
+  /** Resolves a workspace public id the admin may use with at least `minRole`; sends 404/403 otherwise. */
+  async function socialWorkspaceFor(
+    req: AuthedRequest,
+    res: Response,
+    minRole: SocialRole,
+  ): Promise<{ id: number; publicId: string; role: SocialRole; requireApproval: boolean; row: RowDataPacket } | null> {
+    const admin = req.admin!;
+    const [rows] = await getPool().query<RowDataPacket[]>(
+      `SELECT w.*, m.role AS my_role
+         FROM social_workspaces w
+         LEFT JOIN social_workspace_members m ON m.workspace_id = w.id AND m.admin_id = ?
+        WHERE w.public_id = ? LIMIT 1`,
+      [admin.id, String(req.params.ws || "")],
+    );
+    const row = rows[0];
+    const role: SocialRole | null =
+      admin.role === "platform_owner" ? "owner" : row?.my_role ? (row.my_role as SocialRole) : null;
+    if (!row || !role) {
+      res.status(404).json({ error: "Workspace not found." });
+      return null;
+    }
+    if (SOCIAL_ROLE_RANK[role] < SOCIAL_ROLE_RANK[minRole]) {
+      res.status(403).json({ error: "You do not have permission for this action in this workspace." });
+      return null;
+    }
+    return { id: Number(row.id), publicId: String(row.public_id), role, requireApproval: !!row.require_approval, row };
+  }
+
+  function socialIso(v: unknown): string | null {
+    return v ? new Date(v as string).toISOString() : null;
+  }
+
+  function mapSocialAccount(r: RowDataPacket): SocialAccount {
+    return {
+      id: String(r.public_id),
+      network: r.network as SocialNetwork,
+      externalId: String(r.external_id),
+      name: String(r.name || ""),
+      username: r.username ? String(r.username) : null,
+      pictureUrl: r.picture_url ? String(r.picture_url) : null,
+      status: r.status as SocialAccountStatus,
+      lastError: r.last_error ? String(r.last_error) : null,
+      tokenExpiresAt: socialIso(r.token_expires_at),
+      lastCheckedAt: socialIso(r.last_checked_at),
+    };
+  }
+
+  async function loadSocialPosts(where: string, params: unknown[]): Promise<SocialPost[]> {
+    const [posts] = await getPool().query<RowDataPacket[]>(
+      `SELECT * FROM social_posts WHERE ${where} ORDER BY COALESCE(scheduled_at, created_at) DESC LIMIT 200`,
+      params,
+    );
+    if (!posts.length) return [];
+    const ids = posts.map((p) => Number(p.id));
+    const [media] = await getPool().query<RowDataPacket[]>(
+      `SELECT * FROM social_post_media WHERE post_id IN (?) ORDER BY post_id, position`,
+      [ids],
+    );
+    const [targets] = await getPool().query<RowDataPacket[]>(
+      `SELECT t.*, a.public_id AS account_public_id, a.network, a.name AS account_name
+         FROM social_post_targets t JOIN social_accounts a ON a.id = t.account_id
+        WHERE t.post_id IN (?) ORDER BY t.id`,
+      [ids],
+    );
+    return posts.map((p) => ({
+      id: String(p.public_id),
+      postType: p.post_type as SocialPostType,
+      caption: String(p.caption || ""),
+      linkUrl: p.link_url ? String(p.link_url) : null,
+      status: p.status as SocialPostStatus,
+      scheduledAt: socialIso(p.scheduled_at),
+      createdAt: socialIso(p.created_at)!,
+      approvedAt: socialIso(p.approved_at),
+      media: media
+        .filter((m) => Number(m.post_id) === Number(p.id))
+        .map((m) => ({ kind: m.kind as "image" | "video", url: String(m.url), mimeType: m.mime_type ? String(m.mime_type) : null })),
+      targets: targets
+        .filter((t) => Number(t.post_id) === Number(p.id))
+        .map((t) => ({
+          accountId: String(t.account_public_id),
+          network: t.network as SocialNetwork,
+          accountName: String(t.account_name || ""),
+          status: t.status as SocialTargetStatus,
+          permalink: t.permalink ? String(t.permalink) : null,
+          lastError: t.last_error ? String(t.last_error) : null,
+          attempts: Number(t.attempts || 0),
+          publishedAt: socialIso(t.published_at),
+        })),
+    }));
+  }
+
+  // ---------- status + workspaces ----------
+
+  app.get("/api/admin/social/status", requireAdmin, (_req, res) => {
+    const body: SocialStatusResponse = {
+      metaConfigured: !!socialMetaApp(),
+      encryptionConfigured: !!socialCrypto(),
+      blobConfigured: !!process.env.BLOB_READ_WRITE_TOKEN?.trim(),
+      graphVersion: socialGraphVersion(),
+    };
+    res.json(body);
+  });
+
+  app.get("/api/admin/social/workspaces", requireAdmin, async (req: AuthedRequest, res) => {
+    try {
+      const admin = req.admin!;
+      const all = admin.role === "platform_owner";
+      const [rows] = await getPool().query<RowDataPacket[]>(
+        `SELECT w.*, m.role AS my_role,
+                (SELECT COUNT(*) FROM social_accounts a WHERE a.workspace_id = w.id AND a.status <> 'disconnected') AS account_count
+           FROM social_workspaces w
+           LEFT JOIN social_workspace_members m ON m.workspace_id = w.id AND m.admin_id = ?
+          ${all ? "" : "WHERE m.admin_id IS NOT NULL"}
+          ORDER BY w.name`,
+        [admin.id],
+      );
+      const body: SocialWorkspacesResponse = {
+        workspaces: rows.map((r) => ({
+          id: String(r.public_id),
+          name: String(r.name),
+          requireApproval: !!r.require_approval,
+          timezone: String(r.timezone),
+          myRole: (all ? "owner" : r.my_role) as SocialMemberRole,
+          accountCount: Number(r.account_count || 0),
+          createdAt: socialIso(r.created_at)!,
+        })),
+      };
+      res.json(body);
+    } catch (err) {
+      console.error("[social] workspaces list", err);
+      res.status(500).json({ error: "Could not load workspaces." });
+    }
+  });
+
+  const socialWorkspaceSchema = z.object({
+    name: z.string().trim().min(1).max(120),
+    requireApproval: z.boolean().optional(),
+    timezone: z.string().trim().min(1).max(64).optional(),
+  });
+
+  function socialValidTimezone(tz: string): boolean {
+    try {
+      new Intl.DateTimeFormat("en-US", { timeZone: tz });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  app.post("/api/admin/social/workspaces", requireAdmin, async (req: AuthedRequest, res) => {
+    const parsed = socialWorkspaceSchema.safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: "Name is required (max 120 characters)." });
+    const tz = parsed.data.timezone || "America/Mexico_City";
+    if (!socialValidTimezone(tz)) return res.status(400).json({ error: "Unknown timezone." });
+    const conn = await getPool().getConnection();
+    try {
+      await conn.beginTransaction();
+      const publicId = crypto.randomUUID();
+      const [ins] = await conn.execute<ResultSetHeader>(
+        `INSERT INTO social_workspaces (public_id, name, require_approval, timezone, created_by_admin_id) VALUES (?,?,?,?,?)`,
+        [publicId, parsed.data.name, parsed.data.requireApproval === false ? 0 : 1, tz, req.admin!.id],
+      );
+      await conn.execute(
+        `INSERT INTO social_workspace_members (workspace_id, admin_id, role) VALUES (?,?, 'owner')`,
+        [ins.insertId, req.admin!.id],
+      );
+      await conn.commit();
+      const ws: SocialWorkspace = {
+        id: publicId,
+        name: parsed.data.name,
+        requireApproval: parsed.data.requireApproval !== false,
+        timezone: tz,
+        myRole: "owner",
+        accountCount: 0,
+        createdAt: new Date().toISOString(),
+      };
+      res.status(201).json(ws);
+    } catch (err) {
+      await conn.rollback().catch(() => {});
+      console.error("[social] workspace create", err);
+      res.status(500).json({ error: "Could not create the workspace." });
+    } finally {
+      conn.release();
+    }
+  });
+
+  app.patch("/api/admin/social/workspaces/:ws", requireAdmin, async (req: AuthedRequest, res) => {
+    try {
+      const ws = await socialWorkspaceFor(req, res, "owner");
+      if (!ws) return;
+      const parsed = socialWorkspaceSchema.partial().safeParse(req.body);
+      if (!parsed.success) return res.status(400).json({ error: "Invalid workspace settings." });
+      const d = parsed.data;
+      if (d.timezone && !socialValidTimezone(d.timezone)) return res.status(400).json({ error: "Unknown timezone." });
+      await getPool().execute(
+        `UPDATE social_workspaces
+            SET name = COALESCE(?, name), require_approval = COALESCE(?, require_approval), timezone = COALESCE(?, timezone)
+          WHERE id = ?`,
+        [d.name ?? null, d.requireApproval === undefined ? null : d.requireApproval ? 1 : 0, d.timezone ?? null, ws.id],
+      );
+      res.json({ ok: true });
+    } catch (err) {
+      console.error("[social] workspace update", err);
+      res.status(500).json({ error: "Could not update the workspace." });
+    }
+  });
+
+  // ---------- accounts + Meta connect ----------
+
+  app.get("/api/admin/social/workspaces/:ws/accounts", requireAdmin, async (req: AuthedRequest, res) => {
+    try {
+      const ws = await socialWorkspaceFor(req, res, "viewer");
+      if (!ws) return;
+      const [rows] = await getPool().query<RowDataPacket[]>(
+        `SELECT * FROM social_accounts WHERE workspace_id = ? AND status <> 'disconnected' ORDER BY network, name`,
+        [ws.id],
+      );
+      const body: SocialAccountsResponse = { accounts: rows.map(mapSocialAccount) };
+      res.json(body);
+    } catch (err) {
+      console.error("[social] accounts list", err);
+      res.status(500).json({ error: "Could not load accounts." });
+    }
+  });
+
+  app.delete("/api/admin/social/workspaces/:ws/accounts/:accountId", requireAdmin, async (req: AuthedRequest, res) => {
+    try {
+      const ws = await socialWorkspaceFor(req, res, "owner");
+      if (!ws) return;
+      const [r] = await getPool().execute<ResultSetHeader>(
+        `UPDATE social_accounts SET status = 'disconnected', token_enc = NULL, token_key_id = NULL
+          WHERE workspace_id = ? AND public_id = ?`,
+        [ws.id, String(req.params.accountId)],
+      );
+      if (!r.affectedRows) return res.status(404).json({ error: "Account not found." });
+      // Anything still waiting to go out on this account can no longer publish.
+      await getPool().execute(
+        `UPDATE social_post_targets t JOIN social_accounts a ON a.id = t.account_id
+            SET t.status = 'canceled', t.last_error = 'Account disconnected'
+          WHERE a.public_id = ? AND t.status IN ('pending','processing')`,
+        [String(req.params.accountId)],
+      );
+      res.json({ ok: true });
+    } catch (err) {
+      console.error("[social] account disconnect", err);
+      res.status(500).json({ error: "Could not disconnect the account." });
+    }
+  });
+
+  function socialCallbackUrl(): string {
+    return `${siteOrigin()}/api/social/meta/callback`;
+  }
+
+  app.get("/api/admin/social/workspaces/:ws/meta/connect-url", requireAdmin, async (req: AuthedRequest, res) => {
+    try {
+      const ws = await socialWorkspaceFor(req, res, "owner");
+      if (!ws) return;
+      const meta = socialMetaApp();
+      if (!meta) return res.status(503).json({ error: "Meta is not configured on the server (META_APP_ID / META_APP_SECRET)." });
+      if (!socialCrypto()) return res.status(503).json({ error: "Token encryption is not configured (SOCIAL_KEYS_JSON / SOCIAL_ACTIVE_KEY_ID)." });
+      const state = socialSignState(
+        { ws: ws.publicId, admin: req.admin!.id, exp: Math.floor(Date.now() / 1000) + 900, n: crypto.randomBytes(8).toString("hex") },
+        meta.appSecret,
+      );
+      const q = new URLSearchParams({
+        client_id: meta.appId,
+        redirect_uri: socialCallbackUrl(),
+        state,
+        response_type: "code",
+      });
+      if (meta.configId) q.set("config_id", meta.configId);
+      else q.set("scope", SOCIAL_META_SCOPES.join(","));
+      const body: SocialConnectUrlResponse = { url: `https://www.facebook.com/${socialGraphVersion()}/dialog/oauth?${q}` };
+      res.json(body);
+    } catch (err) {
+      console.error("[social] connect url", err);
+      res.status(500).json({ error: "Could not start the Meta connection." });
+    }
+  });
+
+  /** Meta redirects the browser here. Always answers with a redirect back to the Social page. */
+  app.get("/api/social/meta/callback", requireAdmin, async (req: AuthedRequest, res) => {
+    const back = (params: Record<string, string>) =>
+      res.redirect(302, `/admin/social?${new URLSearchParams(params).toString()}`);
+    const meta = socialMetaApp();
+    if (!meta) return back({ connectError: "Meta is not configured on the server." });
+    const state = socialVerifyState(String(req.query.state || ""), meta.appSecret);
+    if (!state || state.admin !== req.admin!.id) return back({ connectError: "The connection link expired. Please try again." });
+    if (req.query.error) {
+      return back({ ws: state.ws, connectError: String(req.query.error_description || "Connection was canceled.").slice(0, 200) });
+    }
+    const code = String(req.query.code || "");
+    if (!code) return back({ ws: state.ws, connectError: "Meta did not return an authorization code." });
+    const [wsRows] = await getPool().query<RowDataPacket[]>(`SELECT id FROM social_workspaces WHERE public_id = ? LIMIT 1`, [state.ws]);
+    if (!wsRows[0]) return back({ connectError: "Workspace not found." });
+    const wsId = Number(wsRows[0].id);
+    try {
+      const short = await metaGraph<{ access_token: string }>(
+        "GET",
+        "oauth/access_token",
+        { client_id: meta.appId, client_secret: meta.appSecret, redirect_uri: socialCallbackUrl(), code },
+        null,
+      );
+      const long = await metaGraph<{ access_token: string; expires_in?: number }>(
+        "GET",
+        "oauth/access_token",
+        { grant_type: "fb_exchange_token", client_id: meta.appId, client_secret: meta.appSecret, fb_exchange_token: short.access_token },
+        null,
+      );
+      const perms = await metaGraph<{ data: { permission: string; status: string }[] }>("GET", "me/permissions", {}, long.access_token);
+      const granted = perms.data.filter((p) => p.status === "granted").map((p) => p.permission);
+      // Page tokens fetched with a long-lived user token do not expire.
+      const pages = await metaGraph<{ data: Record<string, any>[] }>(
+        "GET",
+        "me/accounts",
+        {
+          fields: "id,name,access_token,picture{url},instagram_business_account{id,username,name,profile_picture_url}",
+          limit: 100,
+        },
+        long.access_token,
+      );
+      let connected = 0;
+      for (const pg of pages.data || []) {
+        if (!pg.access_token) continue;
+        const sealed = socialSeal(String(pg.access_token));
+        const upsert = async (network: SocialNetwork, externalId: string, name: string, username: string | null, picture: string | null, parent: string | null) => {
+          await getPool().execute(
+            `INSERT INTO social_accounts
+               (public_id, workspace_id, network, external_id, parent_external_id, name, username, picture_url,
+                token_enc, token_key_id, token_expires_at, scopes_json, status, last_error, connected_by_admin_id, last_checked_at)
+             VALUES (?,?,?,?,?,?,?,?,?,?,NULL,?, 'active', NULL, ?, UTC_TIMESTAMP())
+             ON DUPLICATE KEY UPDATE
+               parent_external_id = VALUES(parent_external_id), name = VALUES(name), username = VALUES(username),
+               picture_url = VALUES(picture_url), token_enc = VALUES(token_enc), token_key_id = VALUES(token_key_id),
+               token_expires_at = NULL, scopes_json = VALUES(scopes_json), status = 'active', last_error = NULL,
+               connected_by_admin_id = VALUES(connected_by_admin_id), last_checked_at = UTC_TIMESTAMP()`,
+            [crypto.randomUUID(), wsId, network, externalId, parent, name.slice(0, 255), username, picture,
+              sealed.blob, sealed.keyId, JSON.stringify(granted), req.admin!.id],
+          );
+          connected++;
+        };
+        await upsert("facebook", String(pg.id), String(pg.name || ""), null, pg.picture?.data?.url || null, null);
+        const ig = pg.instagram_business_account;
+        if (ig?.id) {
+          await upsert("instagram", String(ig.id), String(ig.name || ig.username || ""), ig.username || null, ig.profile_picture_url || null, String(pg.id));
+        }
+      }
+      return back({ ws: state.ws, connected: String(connected) });
+    } catch (err) {
+      console.error("[social] meta callback", err instanceof Error ? err.message : err);
+      const msg = err instanceof MetaGraphError ? err.message : "Could not finish connecting Meta.";
+      return back({ ws: state.ws, connectError: msg.slice(0, 200) });
+    }
+  });
+
+  // ---------- media upload (browser → Vercel Blob directly) ----------
+
+  const socialMediaTokenSchema = z.object({
+    filename: z.string().trim().min(1).max(200),
+    contentType: z.string().trim().min(1).max(100),
+    size: z.number().int().positive(),
+  });
+
+  app.post("/api/admin/social/workspaces/:ws/media/token", requireAdmin, async (req: AuthedRequest, res) => {
+    try {
+      const ws = await socialWorkspaceFor(req, res, "editor");
+      if (!ws) return;
+      const parsed = socialMediaTokenSchema.safeParse(req.body);
+      if (!parsed.success) return res.status(400).json({ error: "filename, contentType and size are required." });
+      const { filename, contentType, size } = parsed.data;
+      const isImage = (SOCIAL_IMAGE_TYPES as readonly string[]).includes(contentType);
+      const isVideo = (SOCIAL_VIDEO_TYPES as readonly string[]).includes(contentType);
+      if (!isImage && !isVideo) return res.status(400).json({ error: "Use JPEG/PNG images or MP4/MOV videos." });
+      const max = isImage ? SOCIAL_IMAGE_MAX_BYTES : SOCIAL_VIDEO_MAX_BYTES;
+      if (size > max) return res.status(400).json({ error: `File is too large (max ${Math.round(max / 1024 / 1024)} MB).` });
+      const rw = process.env.BLOB_READ_WRITE_TOKEN?.trim();
+      if (!rw) return res.status(502).json({ error: "BLOB_READ_WRITE_TOKEN is not configured. Connect Vercel Blob before uploading." });
+      const safe = filename.replace(/[^a-zA-Z0-9._-]+/g, "_").slice(0, 100);
+      const pathname = `social/${ws.publicId}/${Date.now()}-${crypto.randomBytes(4).toString("hex")}-${safe}`;
+      const { generateClientTokenFromReadWriteToken } = await import("@vercel/blob/client");
+      const token = await generateClientTokenFromReadWriteToken({
+        token: rw,
+        pathname,
+        allowedContentTypes: [contentType],
+        maximumSizeInBytes: max,
+        validUntil: Date.now() + 30 * 60 * 1000,
+      });
+      const body: SocialMediaTokenResponse = { token, pathname, kind: isImage ? "image" : "video" };
+      res.json(body);
+    } catch (err) {
+      console.error("[social] media token", err);
+      res.status(500).json({ error: "Could not prepare the upload." });
+    }
+  });
+
+  // ---------- posts ----------
+
+  const socialPostSchema = z.object({
+    postType: z.enum(SOCIAL_POST_TYPES),
+    caption: z.string().max(SOCIAL_FB_CAPTION_MAX).optional().default(""),
+    linkUrl: z.string().trim().max(1024).nullable().optional(),
+    media: z
+      .array(z.object({ kind: z.enum(["image", "video"]), url: z.string().trim().max(1024), mimeType: z.string().max(100).nullable().optional() }))
+      .max(10)
+      .optional()
+      .default([]),
+    accountIds: z.array(z.string().max(64)).min(1).max(20),
+    scheduledAt: z.string().datetime({ offset: true }).nullable().optional(),
+    publishNow: z.boolean().optional().default(false),
+    saveAsDraft: z.boolean().optional().default(false),
+  });
+
+  app.get("/api/admin/social/workspaces/:ws/posts", requireAdmin, async (req: AuthedRequest, res) => {
+    try {
+      const ws = await socialWorkspaceFor(req, res, "viewer");
+      if (!ws) return;
+      const conds = ["workspace_id = ?"];
+      const params: unknown[] = [ws.id];
+      const status = String(req.query.status || "");
+      if (status) {
+        conds.push("status = ?");
+        params.push(status);
+      }
+      const body: SocialPostsResponse = { posts: await loadSocialPosts(conds.join(" AND "), params) };
+      res.json(body);
+    } catch (err) {
+      console.error("[social] posts list", err);
+      res.status(500).json({ error: "Could not load posts." });
+    }
+  });
+
+  /** Shared by create + update: validates, writes post/media/targets, returns post id. */
+  async function socialSavePost(
+    req: AuthedRequest,
+    res: Response,
+    ws: { id: number; role: SocialRole; requireApproval: boolean },
+    existingId: number | null,
+  ): Promise<number | null> {
+    const parsed = socialPostSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || "Invalid post." });
+      return null;
+    }
+    const d = parsed.data;
+    const [accts] = await getPool().query<RowDataPacket[]>(
+      `SELECT id, public_id, network, status FROM social_accounts WHERE workspace_id = ? AND public_id IN (?)`,
+      [ws.id, d.accountIds],
+    );
+    if (accts.length !== new Set(d.accountIds).size) {
+      res.status(400).json({ error: "One or more accounts do not belong to this workspace." });
+      return null;
+    }
+    if (accts.some((a) => a.status !== "active")) {
+      res.status(400).json({ error: "One or more accounts need to be reconnected first." });
+      return null;
+    }
+    const reason = socialValidatePost({
+      postType: d.postType,
+      caption: d.caption,
+      linkUrl: d.linkUrl || null,
+      media: d.media,
+      networks: [...new Set(accts.map((a) => String(a.network)))],
+    });
+    if (reason) {
+      res.status(400).json({ error: reason });
+      return null;
+    }
+    let scheduledAt: Date | null = d.scheduledAt ? new Date(d.scheduledAt) : null;
+    if (d.publishNow) scheduledAt = new Date();
+    else if (scheduledAt && !d.saveAsDraft && scheduledAt.getTime() < Date.now() - 60_000) {
+      res.status(400).json({ error: "The scheduled time is in the past." });
+      return null;
+    }
+    const status = socialInitialStatus({
+      saveAsDraft: d.saveAsDraft,
+      publishNow: d.publishNow,
+      scheduledAt,
+      requireApproval: ws.requireApproval,
+      isOwner: ws.role === "owner",
+    });
+    const autoApproved = status === "scheduled";
+    const conn = await getPool().getConnection();
+    try {
+      await conn.beginTransaction();
+      let postId = existingId;
+      const sched = scheduledAt ? toMysqlUtcDatetime(scheduledAt) : null;
+      if (postId) {
+        await conn.execute(
+          `UPDATE social_posts SET post_type = ?, caption = ?, link_url = ?, status = ?, scheduled_at = ?,
+                  approved_by_admin_id = ?, approved_at = ${autoApproved ? "UTC_TIMESTAMP()" : "NULL"}
+            WHERE id = ?`,
+          [d.postType, d.caption, d.linkUrl || null, status, sched, autoApproved ? req.admin!.id : null, postId],
+        );
+        await conn.execute(`DELETE FROM social_post_media WHERE post_id = ?`, [postId]);
+        await conn.execute(`DELETE FROM social_post_targets WHERE post_id = ?`, [postId]);
+      } else {
+        const [ins] = await conn.execute<ResultSetHeader>(
+          `INSERT INTO social_posts (public_id, workspace_id, post_type, caption, link_url, status, scheduled_at,
+                                     created_by_admin_id, approved_by_admin_id, approved_at)
+           VALUES (?,?,?,?,?,?,?,?,?, ${autoApproved ? "UTC_TIMESTAMP()" : "NULL"})`,
+          [crypto.randomUUID(), ws.id, d.postType, d.caption, d.linkUrl || null, status, sched, req.admin!.id, autoApproved ? req.admin!.id : null],
+        );
+        postId = ins.insertId;
+      }
+      for (const [i, m] of d.media.entries()) {
+        await conn.execute(
+          `INSERT INTO social_post_media (post_id, position, kind, url, mime_type) VALUES (?,?,?,?,?)`,
+          [postId, i, m.kind, m.url, m.mimeType || null],
+        );
+      }
+      for (const a of accts) {
+        await conn.execute(`INSERT INTO social_post_targets (post_id, account_id, status) VALUES (?,?, 'pending')`, [postId, a.id]);
+      }
+      await conn.commit();
+      return postId;
+    } catch (err) {
+      await conn.rollback().catch(() => {});
+      throw err;
+    } finally {
+      conn.release();
+    }
+  }
+
+  async function socialRespondPost(res: Response, postId: number, status = 200) {
+    const [post] = await loadSocialPosts("id = ?", [postId]);
+    const body: SocialPostResponse = { post };
+    res.status(status).json(body);
+  }
+
+  app.post("/api/admin/social/workspaces/:ws/posts", requireAdmin, async (req: AuthedRequest, res) => {
+    try {
+      const ws = await socialWorkspaceFor(req, res, "editor");
+      if (!ws) return;
+      const postId = await socialSavePost(req, res, ws, null);
+      if (!postId) return;
+      if (req.body?.publishNow) await socialRunPublisher({ postId, budgetMs: 35_000 });
+      await socialRespondPost(res, postId, 201);
+    } catch (err) {
+      console.error("[social] post create", err);
+      res.status(500).json({ error: "Could not save the post." });
+    }
+  });
+
+  async function socialPostRow(wsId: number, publicId: string): Promise<RowDataPacket | null> {
+    const [rows] = await getPool().query<RowDataPacket[]>(
+      `SELECT * FROM social_posts WHERE workspace_id = ? AND public_id = ? LIMIT 1`,
+      [wsId, publicId],
+    );
+    return rows[0] || null;
+  }
+
+  const SOCIAL_EDITABLE = ["draft", "pending_approval", "scheduled", "failed"];
+
+  app.put("/api/admin/social/workspaces/:ws/posts/:postId", requireAdmin, async (req: AuthedRequest, res) => {
+    try {
+      const ws = await socialWorkspaceFor(req, res, "editor");
+      if (!ws) return;
+      const row = await socialPostRow(ws.id, String(req.params.postId));
+      if (!row) return res.status(404).json({ error: "Post not found." });
+      if (!SOCIAL_EDITABLE.includes(String(row.status))) {
+        return res.status(409).json({ error: "This post is publishing or already published and can no longer be edited." });
+      }
+      const postId = await socialSavePost(req, res, ws, Number(row.id));
+      if (!postId) return;
+      if (req.body?.publishNow) await socialRunPublisher({ postId, budgetMs: 35_000 });
+      await socialRespondPost(res, postId);
+    } catch (err) {
+      console.error("[social] post update", err);
+      res.status(500).json({ error: "Could not save the post." });
+    }
+  });
+
+  app.post("/api/admin/social/workspaces/:ws/posts/:postId/approve", requireAdmin, async (req: AuthedRequest, res) => {
+    try {
+      const ws = await socialWorkspaceFor(req, res, "owner");
+      if (!ws) return;
+      const row = await socialPostRow(ws.id, String(req.params.postId));
+      if (!row) return res.status(404).json({ error: "Post not found." });
+      if (row.status !== "pending_approval") return res.status(409).json({ error: "Only posts waiting for approval can be approved." });
+      // A past scheduled time publishes on the next worker run.
+      await getPool().execute(
+        `UPDATE social_posts SET status = 'scheduled', approved_by_admin_id = ?, approved_at = UTC_TIMESTAMP(),
+                scheduled_at = COALESCE(scheduled_at, UTC_TIMESTAMP())
+          WHERE id = ? AND status = 'pending_approval'`,
+        [req.admin!.id, row.id],
+      );
+      await socialRespondPost(res, Number(row.id));
+    } catch (err) {
+      console.error("[social] post approve", err);
+      res.status(500).json({ error: "Could not approve the post." });
+    }
+  });
+
+  app.post("/api/admin/social/workspaces/:ws/posts/:postId/reject", requireAdmin, async (req: AuthedRequest, res) => {
+    try {
+      const ws = await socialWorkspaceFor(req, res, "owner");
+      if (!ws) return;
+      const row = await socialPostRow(ws.id, String(req.params.postId));
+      if (!row) return res.status(404).json({ error: "Post not found." });
+      if (row.status !== "pending_approval") return res.status(409).json({ error: "Only posts waiting for approval can be sent back." });
+      await getPool().execute(`UPDATE social_posts SET status = 'draft' WHERE id = ?`, [row.id]);
+      await socialRespondPost(res, Number(row.id));
+    } catch (err) {
+      console.error("[social] post reject", err);
+      res.status(500).json({ error: "Could not update the post." });
+    }
+  });
+
+  app.post("/api/admin/social/workspaces/:ws/posts/:postId/retry", requireAdmin, async (req: AuthedRequest, res) => {
+    try {
+      const ws = await socialWorkspaceFor(req, res, "editor");
+      if (!ws) return;
+      const row = await socialPostRow(ws.id, String(req.params.postId));
+      if (!row) return res.status(404).json({ error: "Post not found." });
+      if (!["failed", "partially_failed"].includes(String(row.status))) {
+        return res.status(409).json({ error: "Only failed posts can be retried." });
+      }
+      // Only the failed targets go again; published ones are never re-sent.
+      await getPool().execute(
+        `UPDATE social_post_targets SET status = 'pending', attempts = 0, container_id = NULL, next_attempt_at = NULL, last_error = NULL
+          WHERE post_id = ? AND status = 'failed'`,
+        [row.id],
+      );
+      await getPool().execute(`UPDATE social_posts SET status = 'publishing' WHERE id = ?`, [row.id]);
+      await socialRunPublisher({ postId: Number(row.id), budgetMs: 35_000 });
+      await socialRespondPost(res, Number(row.id));
+    } catch (err) {
+      console.error("[social] post retry", err);
+      res.status(500).json({ error: "Could not retry the post." });
+    }
+  });
+
+  app.delete("/api/admin/social/workspaces/:ws/posts/:postId", requireAdmin, async (req: AuthedRequest, res) => {
+    try {
+      const ws = await socialWorkspaceFor(req, res, "editor");
+      if (!ws) return;
+      const row = await socialPostRow(ws.id, String(req.params.postId));
+      if (!row) return res.status(404).json({ error: "Post not found." });
+      if (row.status === "publishing") return res.status(409).json({ error: "This post is publishing right now." });
+      if (["published", "partially_failed"].includes(String(row.status))) {
+        // Keep the record of what went out; only stop anything still pending.
+        await getPool().execute(`UPDATE social_post_targets SET status = 'canceled' WHERE post_id = ? AND status IN ('pending','failed')`, [row.id]);
+        return res.json({ ok: true, archived: true });
+      }
+      await getPool().execute(`DELETE FROM social_post_media WHERE post_id = ?`, [row.id]);
+      await getPool().execute(`DELETE FROM social_post_targets WHERE post_id = ?`, [row.id]);
+      await getPool().execute(`DELETE FROM social_posts WHERE id = ?`, [row.id]);
+      res.json({ ok: true });
+    } catch (err) {
+      console.error("[social] post delete", err);
+      res.status(500).json({ error: "Could not delete the post." });
+    }
+  });
+
+  // ---------- publish worker ----------
+
+  async function socialLog(targetId: number, step: string, ok: boolean, detail?: string) {
+    await getPool()
+      .execute(`INSERT INTO social_publish_log (target_id, step, ok, detail) VALUES (?,?,?,?)`, [targetId, step, ok ? 1 : 0, detail ? detail.slice(0, 1000) : null])
+      .catch(() => {});
+  }
+
+  type SocialStep = { done: true; remoteId: string | null; permalink: string | null } | { done: false; containerId: string; recheckSec: number };
+
+  /** Waits for Instagram containers to finish (carousel children with video). */
+  async function socialWaitIgContainers(ids: string[], token: string, maxMs: number): Promise<boolean> {
+    const until = Date.now() + maxMs;
+    for (;;) {
+      let allDone = true;
+      for (const id of ids) {
+        const s = await metaGraph<{ status_code?: string }>("GET", id, { fields: "status_code" }, token);
+        if (s.status_code === "ERROR" || s.status_code === "EXPIRED") throw new MetaGraphError(`Instagram could not process a carousel item (${s.status_code}).`, 400, 0, 0);
+        if (s.status_code !== "FINISHED") allDone = false;
+      }
+      if (allDone) return true;
+      if (Date.now() > until) return false;
+      await new Promise((r) => setTimeout(r, 4000));
+    }
+  }
+
+  async function socialFacebookPermalink(id: string, token: string): Promise<string | null> {
+    try {
+      const r = await metaGraph<{ permalink_url?: string }>("GET", id, { fields: "permalink_url" }, token);
+      return r.permalink_url || null;
+    } catch {
+      return null;
+    }
+  }
+
+  async function socialPublishFacebook(t: RowDataPacket, media: RowDataPacket[], token: string): Promise<SocialStep> {
+    const page = String(t.external_id);
+    const caption = String(t.caption || "");
+    const type = String(t.post_type);
+    const one = media[0];
+    const done = async (id: string | undefined | null): Promise<SocialStep> => ({
+      done: true,
+      remoteId: id || null,
+      permalink: id ? await socialFacebookPermalink(id, token) : null,
+    });
+    if (type === "post") {
+      if (!one) {
+        const r = await metaGraph<{ id: string }>("POST", `${page}/feed`, { message: caption || undefined, link: t.link_url || undefined }, token);
+        return done(r.id);
+      }
+      if (one.kind === "image") {
+        const r = await metaGraph<{ id: string; post_id?: string }>("POST", `${page}/photos`, { url: one.url, message: caption || undefined }, token);
+        return done(r.post_id || r.id);
+      }
+      const r = await metaGraph<{ id: string }>("POST", `${page}/videos`, { file_url: one.url, description: caption || undefined }, token);
+      return done(r.id);
+    }
+    if (type === "carousel") {
+      const ids: string[] = [];
+      for (const m of media) {
+        const r = await metaGraph<{ id: string }>("POST", `${page}/photos`, { url: m.url, published: false }, token);
+        ids.push(r.id);
+      }
+      const r = await metaGraph<{ id: string }>(
+        "POST",
+        `${page}/feed`,
+        { message: caption || undefined, attached_media: JSON.stringify(ids.map((media_fbid) => ({ media_fbid }))) },
+        token,
+      );
+      return done(r.id);
+    }
+    if (type === "reel" || (type === "story" && one?.kind === "video")) {
+      const edge = type === "reel" ? "video_reels" : "video_stories";
+      let videoId = t.container_id ? String(t.container_id) : "";
+      if (!videoId) {
+        const s = await metaGraph<{ video_id: string }>("POST", `${page}/${edge}`, { upload_phase: "start" }, token);
+        videoId = s.video_id;
+        await getPool().execute(`UPDATE social_post_targets SET container_id = ? WHERE id = ?`, [videoId, t.target_id]);
+        await metaRuploadFromUrl(videoId, String(one.url), token);
+      }
+      const fin = await metaGraph<{ success?: boolean; post_id?: string }>(
+        "POST",
+        `${page}/${edge}`,
+        type === "reel"
+          ? { upload_phase: "finish", video_id: videoId, video_state: "PUBLISHED", description: caption || undefined }
+          : { upload_phase: "finish", video_id: videoId },
+        token,
+      );
+      return done(fin.post_id || videoId);
+    }
+    if (type === "story") {
+      const photo = await metaGraph<{ id: string }>("POST", `${page}/photos`, { url: one.url, published: false }, token);
+      const r = await metaGraph<{ post_id?: string; id?: string }>("POST", `${page}/photo_stories`, { photo_id: photo.id }, token);
+      return { done: true, remoteId: r.post_id || r.id || null, permalink: null };
+    }
+    throw new MetaGraphError(`Unsupported post type ${type} for Facebook.`, 400, 0, 0);
+  }
+
+  async function socialPublishInstagram(t: RowDataPacket, media: RowDataPacket[], token: string): Promise<SocialStep> {
+    const ig = String(t.external_id);
+    const type = String(t.post_type);
+    const caption = String(t.caption || "") || undefined;
+    let container = t.container_id ? String(t.container_id) : "";
+
+    if (!container) {
+      const limit = await metaGraph<{ data?: { quota_usage?: number; config?: { quota_total?: number } }[] }>(
+        "GET",
+        `${ig}/content_publishing_limit`,
+        { fields: "quota_usage,config" },
+        token,
+      ).catch(() => null);
+      const l = limit?.data?.[0];
+      if (l?.config?.quota_total && (l.quota_usage || 0) >= l.config.quota_total) {
+        throw new MetaGraphError("Instagram daily publishing limit reached; will retry later.", 429, 4, 0);
+      }
+      const one = media[0];
+      let params: Record<string, string | boolean | undefined>;
+      if (type === "post") params = { image_url: one.url, caption };
+      else if (type === "reel") params = { media_type: "REELS", video_url: one.url, caption, share_to_feed: true };
+      else if (type === "story") params = one.kind === "video" ? { media_type: "STORIES", video_url: one.url } : { media_type: "STORIES", image_url: one.url };
+      else {
+        const children: string[] = [];
+        for (const m of media) {
+          const c = await metaGraph<{ id: string }>(
+            "POST",
+            `${ig}/media`,
+            m.kind === "video" ? { media_type: "VIDEO", video_url: m.url, is_carousel_item: true } : { image_url: m.url, is_carousel_item: true },
+            token,
+          );
+          children.push(c.id);
+        }
+        if (media.some((m) => m.kind === "video") && !(await socialWaitIgContainers(children, token, 20_000))) {
+          throw new MetaGraphError("Instagram is still processing carousel videos; will retry.", 503, 9007, 0);
+        }
+        params = { media_type: "CAROUSEL", children: children.join(","), caption };
+      }
+      const c = await metaGraph<{ id: string }>("POST", `${ig}/media`, params, token);
+      container = c.id;
+      await getPool().execute(`UPDATE social_post_targets SET container_id = ?, status = 'processing' WHERE id = ?`, [container, t.target_id]);
+    }
+
+    const st = await metaGraph<{ status_code?: string }>("GET", container, { fields: "status_code" }, token);
+    if (st.status_code === "IN_PROGRESS") return { done: false, containerId: container, recheckSec: 30 };
+    if (st.status_code === "ERROR" || st.status_code === "EXPIRED") {
+      await getPool().execute(`UPDATE social_post_targets SET container_id = NULL WHERE id = ?`, [t.target_id]);
+      throw new MetaGraphError(`Instagram could not process the media (${st.status_code}). Check format and size.`, 400, 0, 0);
+    }
+    if (st.status_code === "PUBLISHED") return { done: true, remoteId: null, permalink: null };
+    const pub = await metaGraph<{ id: string }>("POST", `${ig}/media_publish`, { creation_id: container }, token);
+    const link = await metaGraph<{ permalink?: string }>("GET", pub.id, { fields: "permalink" }, token).catch(() => ({ permalink: undefined }));
+    return { done: true, remoteId: pub.id, permalink: link.permalink || null };
+  }
+
+  /** Advances one claimed target by one step and stores the outcome. */
+  async function socialAdvanceTarget(t: RowDataPacket): Promise<void> {
+    const targetId = Number(t.target_id);
+    const [media] = await getPool().query<RowDataPacket[]>(`SELECT * FROM social_post_media WHERE post_id = ? ORDER BY position`, [t.post_id]);
+    try {
+      if (t.account_status !== "active") throw new MetaGraphError("The account needs to be reconnected.", 401, 190, 0);
+      const token = socialOpen(t.token_enc, t.token_key_id);
+      if (!token) throw new MetaGraphError("The account needs to be reconnected.", 401, 190, 0);
+      const step = t.network === "instagram" ? await socialPublishInstagram(t, media, token) : await socialPublishFacebook(t, media, token);
+      if (!("containerId" in step)) {
+        await getPool().execute(
+          `UPDATE social_post_targets SET status = 'published', remote_id = ?, permalink = ?, published_at = UTC_TIMESTAMP(),
+                  last_error = NULL, locked_until = NULL WHERE id = ?`,
+          [step.remoteId, step.permalink, targetId],
+        );
+        await socialLog(targetId, "published", true, step.remoteId || undefined);
+      } else {
+        // Media still processing 2 hours after the publish time is treated as stuck.
+        const age = Date.now() - new Date(t.scheduled_at || Date.now()).getTime();
+        if (age > 2 * 60 * 60 * 1000) throw new MetaGraphError("Instagram took too long to process the media.", 408, 0, 0);
+        await getPool().execute(
+          `UPDATE social_post_targets SET status = 'processing', container_id = ?, locked_until = NULL,
+                  next_attempt_at = DATE_ADD(UTC_TIMESTAMP(), INTERVAL ? SECOND) WHERE id = ?`,
+          [step.containerId, step.recheckSec, targetId],
+        );
+      }
+    } catch (err) {
+      const e = err instanceof MetaGraphError ? err : new MetaGraphError(err instanceof Error ? err.message : "Unknown error", 0, 0, 0);
+      const cls = socialClassifyGraphError(e);
+      const attempts = Number(t.attempts || 0) + 1;
+      const giveUp = !cls.retryable || attempts >= SOCIAL_MAX_ATTEMPTS;
+      await getPool().execute(
+        `UPDATE social_post_targets SET attempts = ?, last_error = ?, locked_until = NULL,
+                status = ?, next_attempt_at = DATE_ADD(UTC_TIMESTAMP(), INTERVAL ? SECOND) WHERE id = ?`,
+        [attempts, e.message.slice(0, 500), giveUp ? "failed" : t.container_id ? "processing" : "pending", socialBackoffSeconds(attempts), targetId],
+      );
+      if (cls.reconnect) {
+        await getPool().execute(
+          `UPDATE social_accounts SET status = 'reconnect_required', last_error = ? WHERE id = ?`,
+          [e.message.slice(0, 500), t.account_id],
+        );
+      }
+      await socialLog(targetId, giveUp ? "failed" : "retry", false, `${e.code || e.httpStatus}: ${e.message}`);
+    }
+  }
+
+  async function socialRollupPost(postId: number) {
+    const [rows] = await getPool().query<RowDataPacket[]>(`SELECT status FROM social_post_targets WHERE post_id = ?`, [postId]);
+    const status = socialRollupStatus(rows.map((r) => String(r.status)));
+    await getPool().execute(`UPDATE social_posts SET status = ? WHERE id = ? AND status = 'publishing'`, [status, postId]);
+  }
+
+  /** Moves due posts to publishing and advances due targets within a time budget. */
+  async function socialRunPublisher(opts: { postId?: number; budgetMs: number }): Promise<{ advanced: number }> {
+    const started = Date.now();
+    await getPool().execute(
+      `UPDATE social_posts SET status = 'publishing'
+        WHERE status = 'scheduled' AND scheduled_at <= UTC_TIMESTAMP() ${opts.postId ? "AND id = ?" : ""}`,
+      opts.postId ? [opts.postId] : [],
+    );
+    let advanced = 0;
+    const touched = new Set<number>();
+    while (Date.now() - started < opts.budgetMs) {
+      const [due] = await getPool().query<RowDataPacket[]>(
+        `SELECT t.id AS target_id, t.post_id, t.account_id, t.status AS target_status, t.container_id, t.attempts,
+                p.post_type, p.scheduled_at, p.caption, p.link_url,
+                a.network, a.external_id, a.token_enc, a.token_key_id, a.status AS account_status
+           FROM social_post_targets t
+           JOIN social_posts p ON p.id = t.post_id
+           JOIN social_accounts a ON a.id = t.account_id
+          WHERE p.status = 'publishing' AND t.status IN ('pending','processing')
+            AND (t.next_attempt_at IS NULL OR t.next_attempt_at <= UTC_TIMESTAMP())
+            AND (t.locked_until IS NULL OR t.locked_until < UTC_TIMESTAMP())
+            ${opts.postId ? "AND t.post_id = ?" : ""}
+          ORDER BY t.next_attempt_at IS NULL DESC, t.next_attempt_at, t.id
+          LIMIT 5`,
+        opts.postId ? [opts.postId] : [],
+      );
+      if (!due.length) break;
+      let claimedAny = false;
+      for (const t of due) {
+        if (Date.now() - started >= opts.budgetMs) break;
+        // Claim: only one worker (cron or "publish now") may run a target at a time.
+        const [claim] = await getPool().execute<ResultSetHeader>(
+          `UPDATE social_post_targets SET locked_until = DATE_ADD(UTC_TIMESTAMP(), INTERVAL 3 MINUTE)
+            WHERE id = ? AND (locked_until IS NULL OR locked_until < UTC_TIMESTAMP())`,
+          [t.target_id],
+        );
+        if (claim.affectedRows !== 1) continue;
+        claimedAny = true;
+        await socialAdvanceTarget(t);
+        touched.add(Number(t.post_id));
+        advanced++;
+      }
+      if (!claimedAny) break;
+    }
+    for (const id of touched) await socialRollupPost(id);
+    return { advanced };
+  }
+
+  /** Daily token check per account: flags accounts whose access was revoked. */
+  async function socialCheckAccounts(limit: number): Promise<number> {
+    const [rows] = await getPool().query<RowDataPacket[]>(
+      `SELECT * FROM social_accounts
+        WHERE status = 'active' AND (last_checked_at IS NULL OR last_checked_at < DATE_SUB(UTC_TIMESTAMP(), INTERVAL 1 DAY))
+        ORDER BY last_checked_at LIMIT ?`,
+      [limit],
+    );
+    for (const a of rows) {
+      try {
+        const token = socialOpen(a.token_enc, a.token_key_id);
+        if (!token) throw new MetaGraphError("Token missing.", 401, 190, 0);
+        await metaGraph("GET", String(a.external_id), { fields: "id" }, token);
+        await getPool().execute(`UPDATE social_accounts SET last_checked_at = UTC_TIMESTAMP(), last_error = NULL WHERE id = ?`, [a.id]);
+      } catch (err) {
+        const e = err instanceof MetaGraphError ? err : new MetaGraphError("Unknown error", 0, 0, 0);
+        const reconnect = socialClassifyGraphError(e).reconnect;
+        await getPool().execute(
+          `UPDATE social_accounts SET last_checked_at = UTC_TIMESTAMP(), last_error = ?, status = IF(?, 'reconnect_required', status) WHERE id = ?`,
+          [e.message.slice(0, 500), reconnect ? 1 : 0, a.id],
+        );
+      }
+    }
+    return rows.length;
+  }
+
+  const handleSocialPublish = async (req: Request, res: Response) => {
+    try {
+      if (!assertCronAuthorized(req, res)) return;
+      if (!socialMetaApp() || !socialCrypto()) return res.json({ ok: true, skipped: "social_not_configured" });
+      const out = await socialRunPublisher({ budgetMs: 45_000 });
+      const checked = await socialCheckAccounts(3);
+      return res.json({ ok: true, ...out, accountsChecked: checked });
+    } catch (err) {
+      console.error("[cron] social-publish", err);
+      return res.status(500).json({ error: "Social publish failed." });
+    } finally {
+      await releasePool();
+    }
+  };
+
+  app.get("/api/cron/social-publish", handleSocialPublish);
+  app.post("/api/cron/social-publish", handleSocialPublish);
 
   // ============================================================
   // CRON — REMINDERS (due soon / overdue + pending jobs)

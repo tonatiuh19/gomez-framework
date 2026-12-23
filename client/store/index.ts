@@ -11,6 +11,7 @@ import mcpReducer from "./slices/mcpSlice";
 import contactsReducer from "./slices/contactsSlice";
 import conversationsReducer from "./slices/conversationsSlice";
 import hubReducer from "./slices/hubSlice";
+import socialReducer from "./slices/socialSlice";
 
 export const store = configureStore({
   reducer: {
@@ -26,6 +27,7 @@ export const store = configureStore({
     contacts: contactsReducer,
     conversations: conversationsReducer,
     hub: hubReducer,
+    social: socialReducer,
   },
 });
 

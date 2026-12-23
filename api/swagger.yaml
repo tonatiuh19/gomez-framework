@@ -35,6 +35,8 @@ tags:
       by the Mac agent through MCP `hub_*` tools and delivered by HMAC-signed webhooks
       (`X-Gomez-Signature: t=<unix>,v1=<hex hmac_sha256(secret, t + "." + rawBody)>`).
       Errors: `{ error, code }`. Returns 503 `hub_not_configured` until HUB_KEYS_JSON is set.
+  - name: Social
+    description: Social module — Meta (Facebook Pages + Instagram) connect, posts, scheduling and publishing
   - name: Report Hub Admin
     description: Platform-owner management of hub apps, keys, jobs and agents
 
@@ -799,6 +801,244 @@ paths:
         "200": { description: OK }
         "401": { description: Unauthorized }
 
+  /cron/social-publish:
+    get:
+      tags: [Cron]
+      summary: Social publish worker (every minute) — publishes due posts to Facebook/Instagram, polls media processing, checks account tokens
+      security: []
+      parameters:
+        - in: header
+          name: Authorization
+          schema: { type: string }
+          description: "Bearer CRON_SECRET (or x-cron-secret)"
+      responses:
+        "200": { description: "OK (or skipped: social_not_configured)" }
+        "401": { description: Unauthorized }
+    post:
+      tags: [Cron]
+      summary: Same as GET (Vercel Cron compatible)
+      security: []
+      responses:
+        "200": { description: OK }
+        "401": { description: Unauthorized }
+
+  # ---------------- Social (Meta) ----------------
+  /admin/social/status:
+    get:
+      tags: [Social]
+      summary: Which server settings are configured (Meta app, token encryption, Blob)
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  metaConfigured: { type: boolean }
+                  encryptionConfigured: { type: boolean }
+                  blobConfigured: { type: boolean }
+                  graphVersion: { type: string, example: v24.0 }
+        "401": { description: Unauthorized }
+  /admin/social/workspaces:
+    get:
+      tags: [Social]
+      summary: Workspaces (client brands) the admin can use — platform owners see all
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  workspaces: { type: array, items: { $ref: "#/components/schemas/SocialWorkspace" } }
+    post:
+      tags: [Social]
+      summary: Create a workspace; the creator becomes its owner
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string, maxLength: 120 }
+                requireApproval: { type: boolean, default: true }
+                timezone: { type: string, example: America/Mexico_City }
+      responses:
+        "201": { description: Created, content: { application/json: { schema: { $ref: "#/components/schemas/SocialWorkspace" } } } }
+        "400": { description: Invalid input }
+  /admin/social/workspaces/{ws}:
+    patch:
+      tags: [Social]
+      summary: Update name, approval rule or timezone (owner)
+      parameters: [{ $ref: "#/components/parameters/SocialWs" }]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: { type: string }
+                requireApproval: { type: boolean }
+                timezone: { type: string }
+      responses:
+        "200": { description: OK }
+        "403": { description: Not an owner }
+        "404": { description: Not found }
+  /admin/social/workspaces/{ws}/accounts:
+    get:
+      tags: [Social]
+      summary: Connected Facebook Pages and Instagram accounts
+      parameters: [{ $ref: "#/components/parameters/SocialWs" }]
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  accounts: { type: array, items: { $ref: "#/components/schemas/SocialAccount" } }
+  /admin/social/workspaces/{ws}/accounts/{accountId}:
+    delete:
+      tags: [Social]
+      summary: Disconnect an account (owner) — deletes its token and cancels its pending publishes
+      parameters:
+        - { $ref: "#/components/parameters/SocialWs" }
+        - { in: path, name: accountId, required: true, schema: { type: string } }
+      responses:
+        "200": { description: OK }
+        "404": { description: Not found }
+  /admin/social/workspaces/{ws}/meta/connect-url:
+    get:
+      tags: [Social]
+      summary: Facebook Login URL for the "Connect Meta" button (owner). State is HMAC-signed and expires in 15 min.
+      parameters: [{ $ref: "#/components/parameters/SocialWs" }]
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { type: object, properties: { url: { type: string } } } } } }
+        "503": { description: META_APP_ID/META_APP_SECRET or SOCIAL_KEYS_JSON missing }
+  /social/meta/callback:
+    get:
+      tags: [Social]
+      summary: OAuth redirect from Meta. Stores every Page and linked Instagram account (encrypted Page tokens) and redirects to /admin/social.
+      parameters:
+        - { in: query, name: code, schema: { type: string } }
+        - { in: query, name: state, schema: { type: string } }
+        - { in: query, name: error, schema: { type: string } }
+      responses:
+        "302": { description: "Redirect to /admin/social?ws=…&connected=N or ?connectError=…" }
+        "401": { description: No admin session }
+  /admin/social/workspaces/{ws}/media/token:
+    post:
+      tags: [Social]
+      summary: Short-lived Vercel Blob client token so the browser uploads media directly (images ≤ 8 MB JPEG/PNG, videos ≤ 300 MB MP4/MOV)
+      parameters: [{ $ref: "#/components/parameters/SocialWs" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [filename, contentType, size]
+              properties:
+                filename: { type: string }
+                contentType: { type: string, example: image/jpeg }
+                size: { type: integer }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  token: { type: string }
+                  pathname: { type: string }
+                  kind: { type: string, enum: [image, video] }
+        "400": { description: Unsupported type or too large }
+  /admin/social/workspaces/{ws}/posts:
+    get:
+      tags: [Social]
+      summary: Posts (latest 200), optionally filtered by status
+      parameters:
+        - { $ref: "#/components/parameters/SocialWs" }
+        - { in: query, name: status, schema: { type: string } }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  posts: { type: array, items: { $ref: "#/components/schemas/SocialPost" } }
+    post:
+      tags: [Social]
+      summary: |
+        Create a post. Draft when saveAsDraft or no time; `pending_approval` when the workspace requires
+        approval and the author is not an owner; otherwise `scheduled`. publishNow publishes immediately.
+      parameters: [{ $ref: "#/components/parameters/SocialWs" }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/SocialUpsertPost" } } }
+      responses:
+        "201": { description: Created, content: { application/json: { schema: { type: object, properties: { post: { $ref: "#/components/schemas/SocialPost" } } } } } }
+        "400": { description: "Validation error (Meta rules per network, e.g. Instagram JPEG only, carousel 2–10)" }
+  /admin/social/workspaces/{ws}/posts/{postId}:
+    put:
+      tags: [Social]
+      summary: Replace a draft / pending / scheduled / failed post
+      parameters:
+        - { $ref: "#/components/parameters/SocialWs" }
+        - { $ref: "#/components/parameters/SocialPostId" }
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/SocialUpsertPost" } } }
+      responses:
+        "200": { description: OK }
+        "409": { description: Already publishing or published }
+    delete:
+      tags: [Social]
+      summary: Delete a post (published posts are kept and only their pending targets canceled)
+      parameters:
+        - { $ref: "#/components/parameters/SocialWs" }
+        - { $ref: "#/components/parameters/SocialPostId" }
+      responses:
+        "200": { description: OK }
+        "409": { description: Publishing right now }
+  /admin/social/workspaces/{ws}/posts/{postId}/approve:
+    post:
+      tags: [Social]
+      summary: Approve a pending post (owner) — it becomes scheduled
+      parameters:
+        - { $ref: "#/components/parameters/SocialWs" }
+        - { $ref: "#/components/parameters/SocialPostId" }
+      responses:
+        "200": { description: OK }
+        "409": { description: Not pending approval }
+  /admin/social/workspaces/{ws}/posts/{postId}/reject:
+    post:
+      tags: [Social]
+      summary: Send a pending post back to draft (owner)
+      parameters:
+        - { $ref: "#/components/parameters/SocialWs" }
+        - { $ref: "#/components/parameters/SocialPostId" }
+      responses:
+        "200": { description: OK }
+  /admin/social/workspaces/{ws}/posts/{postId}/retry:
+    post:
+      tags: [Social]
+      summary: Retry only the failed accounts of a failed / partially failed post
+      parameters:
+        - { $ref: "#/components/parameters/SocialWs" }
+        - { $ref: "#/components/parameters/SocialPostId" }
+      responses:
+        "200": { description: OK }
+        "409": { description: Not failed }
+
   # ---------------- Report Hub (consumer API) ----------------
   /hub/v1/status:
     get:
@@ -914,7 +1154,7 @@ paths:
           name: X-Watcher-Sessions
           description: >-
             Sign-in state the watcher saw in Chrome, e.g. `autocheck=ok` or `autocheck=login_required`
-            (comma-separated, enabled providers only). Stored on the agent when it changes and logged as an
+            (comma-separated; enabled providers plus status-only sites such as `mfsn`, which never pause jobs). Stored on the agent when it changes and logged as an
             `agent.session_changed` event; `login_required` pauses that provider's queue. Claude check-ins
             reporting `unknown` no longer overwrite an observed state.
           schema: { type: string, example: "autocheck=ok" }
@@ -1115,7 +1355,77 @@ components:
               error: { type: string }
               code: { type: string, example: invalid_vin }
               details: { type: array, items: { type: string } }
+  parameters:
+    SocialWs: { in: path, name: ws, required: true, schema: { type: string }, description: Workspace public id }
+    SocialPostId: { in: path, name: postId, required: true, schema: { type: string } }
   schemas:
+    SocialWorkspace:
+      type: object
+      properties:
+        id: { type: string }
+        name: { type: string }
+        requireApproval: { type: boolean }
+        timezone: { type: string }
+        myRole: { type: string, enum: [owner, editor, viewer] }
+        accountCount: { type: integer }
+        createdAt: { type: string, format: date-time }
+    SocialAccount:
+      type: object
+      properties:
+        id: { type: string }
+        network: { type: string, enum: [facebook, instagram] }
+        externalId: { type: string }
+        name: { type: string }
+        username: { type: string, nullable: true }
+        pictureUrl: { type: string, nullable: true }
+        status: { type: string, enum: [active, reconnect_required, disconnected] }
+        lastError: { type: string, nullable: true }
+        tokenExpiresAt: { type: string, nullable: true }
+        lastCheckedAt: { type: string, nullable: true }
+    SocialMediaItem:
+      type: object
+      required: [kind, url]
+      properties:
+        kind: { type: string, enum: [image, video] }
+        url: { type: string, description: Public https URL }
+        mimeType: { type: string, nullable: true }
+    SocialUpsertPost:
+      type: object
+      required: [postType, accountIds]
+      properties:
+        postType: { type: string, enum: [post, carousel, reel, story] }
+        caption: { type: string }
+        linkUrl: { type: string, nullable: true, description: Facebook text posts only }
+        media: { type: array, maxItems: 10, items: { $ref: "#/components/schemas/SocialMediaItem" } }
+        accountIds: { type: array, items: { type: string } }
+        scheduledAt: { type: string, format: date-time, nullable: true }
+        publishNow: { type: boolean }
+        saveAsDraft: { type: boolean }
+    SocialPost:
+      type: object
+      properties:
+        id: { type: string }
+        postType: { type: string, enum: [post, carousel, reel, story] }
+        caption: { type: string }
+        linkUrl: { type: string, nullable: true }
+        status: { type: string, enum: [draft, pending_approval, scheduled, publishing, published, partially_failed, failed, canceled] }
+        scheduledAt: { type: string, nullable: true }
+        media: { type: array, items: { $ref: "#/components/schemas/SocialMediaItem" } }
+        targets:
+          type: array
+          items:
+            type: object
+            properties:
+              accountId: { type: string }
+              network: { type: string }
+              accountName: { type: string }
+              status: { type: string, enum: [pending, processing, published, failed, canceled] }
+              permalink: { type: string, nullable: true }
+              lastError: { type: string, nullable: true }
+              attempts: { type: integer }
+              publishedAt: { type: string, nullable: true }
+        createdAt: { type: string }
+        approvedAt: { type: string, nullable: true }
     HubJobStatus:
       type: string
       enum: [queued, claimed, completed, failed, cancelled, expired]

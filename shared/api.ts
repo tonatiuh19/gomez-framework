@@ -901,3 +901,140 @@ export interface HubCreateKeyResponse {
   scopes: string[];
   environment: HubEnvironment;
 }
+
+// ============================================================
+// SOCIAL (Meta: Facebook Pages + Instagram professional accounts)
+// ============================================================
+
+export type SocialNetwork = "facebook" | "instagram";
+export type SocialPostType = "post" | "carousel" | "reel" | "story";
+export type SocialPostStatus =
+  | "draft"
+  | "pending_approval"
+  | "scheduled"
+  | "publishing"
+  | "published"
+  | "partially_failed"
+  | "failed"
+  | "canceled";
+export type SocialTargetStatus = "pending" | "processing" | "published" | "failed" | "canceled";
+export type SocialAccountStatus = "active" | "reconnect_required" | "disconnected";
+export type SocialMemberRole = "owner" | "editor" | "viewer";
+
+export interface SocialWorkspace {
+  id: string;
+  name: string;
+  requireApproval: boolean;
+  timezone: string;
+  myRole: SocialMemberRole;
+  accountCount: number;
+  createdAt: string;
+}
+
+export interface SocialAccount {
+  id: string;
+  network: SocialNetwork;
+  externalId: string;
+  name: string;
+  username: string | null;
+  pictureUrl: string | null;
+  status: SocialAccountStatus;
+  lastError: string | null;
+  tokenExpiresAt: string | null;
+  lastCheckedAt: string | null;
+}
+
+export interface SocialMediaItem {
+  kind: "image" | "video";
+  url: string;
+  mimeType?: string | null;
+}
+
+export interface SocialPostTarget {
+  accountId: string;
+  network: SocialNetwork;
+  accountName: string;
+  status: SocialTargetStatus;
+  permalink: string | null;
+  lastError: string | null;
+  attempts: number;
+  publishedAt: string | null;
+}
+
+export interface SocialPost {
+  id: string;
+  postType: SocialPostType;
+  caption: string;
+  linkUrl: string | null;
+  status: SocialPostStatus;
+  scheduledAt: string | null;
+  media: SocialMediaItem[];
+  targets: SocialPostTarget[];
+  createdAt: string;
+  approvedAt: string | null;
+}
+
+export interface SocialStatusResponse {
+  metaConfigured: boolean;
+  encryptionConfigured: boolean;
+  blobConfigured: boolean;
+  graphVersion: string;
+}
+
+export interface SocialWorkspacesResponse {
+  workspaces: SocialWorkspace[];
+}
+
+export interface SocialCreateWorkspaceRequest {
+  name: string;
+  requireApproval?: boolean;
+  timezone?: string;
+}
+
+export interface SocialUpdateWorkspaceRequest {
+  name?: string;
+  requireApproval?: boolean;
+  timezone?: string;
+}
+
+export interface SocialAccountsResponse {
+  accounts: SocialAccount[];
+}
+
+export interface SocialConnectUrlResponse {
+  url: string;
+}
+
+export interface SocialPostsResponse {
+  posts: SocialPost[];
+}
+
+/** Create or update a post. `scheduledAt` null + `publishNow` false = draft. */
+export interface SocialUpsertPostRequest {
+  postType: SocialPostType;
+  caption?: string;
+  linkUrl?: string | null;
+  media?: SocialMediaItem[];
+  accountIds: string[];
+  scheduledAt?: string | null;
+  publishNow?: boolean;
+  saveAsDraft?: boolean;
+}
+
+export interface SocialPostResponse {
+  post: SocialPost;
+}
+
+
+/** Ask for a short-lived Vercel Blob client token to upload media straight from the browser. */
+export interface SocialMediaTokenRequest {
+  filename: string;
+  contentType: string;
+  size: number;
+}
+
+export interface SocialMediaTokenResponse {
+  token: string;
+  pathname: string;
+  kind: "image" | "video";
+}
